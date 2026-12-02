@@ -42,7 +42,7 @@ pub struct XrossState {
     pub unmapped_windows: Vec<Window>,
     pub popups: PopupManager,
     /// The 2D workspace grid; each workspace owns its snap layout.
-    pub workspaces: crate::layout::grid::Grid<crate::shell::workspace::Workspace>,
+    pub workspaces: crate::layout::rows::Rows<crate::shell::workspace::Workspace>,
     pub next_ws_id: crate::shell::workspace::WsId,
     pub camera: crate::shell::camera::Camera,
     /// When the workspace minimap OSD hides (time since start).
@@ -163,7 +163,7 @@ pub struct XrossState {
     pub switcher_hold: Option<crate::input::binds::Mods>,
     /// Overview actions deferred until after keyboard/pointer handling (they move focus).
     pub overview_toggle_pending: bool,
-    pub overview_close_pending: Option<Option<crate::layout::grid::Coord>>,
+    pub overview_close_pending: Option<Option<crate::shell::workspace::WsId>>,
     pub overview_focus_pending: Option<Window>,
 }
 
@@ -213,7 +213,7 @@ impl XrossState {
             space: Space::default(),
             unmapped_windows: Vec::new(),
             popups: PopupManager::default(),
-            workspaces: crate::layout::grid::Grid::new(crate::shell::workspace::Workspace::new(0)),
+            workspaces: crate::layout::rows::Rows::new(crate::shell::workspace::Workspace::new(0)),
             next_ws_id: 0,
             camera: Default::default(),
             ws_osd_until: None,

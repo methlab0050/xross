@@ -3,23 +3,26 @@
 A stacking Wayland compositor with XWayland, written in Rust on
 [Smithay](https://github.com/Smithay/smithay).
 
-Windows float by default and snap into a 2×2 column grid. Workspaces live on a 2D
-grid that tidies itself up. There's a zoomed-out overview, alt-tab with live
-thumbnails, and spring animations that follow your fingers on a touchpad.
+Windows float by default and snap into a 2×2 column grid. Workspaces sit in rows that
+scroll sideways, niri-style, and tidy themselves up. There's a zoomed-out overview,
+alt-tab with live thumbnails, and spring animations that follow your fingers on a touchpad.
 
 ## Features
 
 - **Snapping:** Mod+Left/Right for halves, Mod+Up to maximize, Mod+Down to restore.
   Press Mod+Right then Mod+Up quickly for the upper-right quadrant, and so on. Snapping
   onto an occupied slot swaps the two windows.
-- **2D workspaces:** move in any direction from a workspace with windows. Empty rows
-  and columns close up once you leave them, and groups of workspaces that get cut off
-  slide back next to the rest, so none are ever unreachable.
-- **Overview:** shows every workspace with windows. Click or press Enter to go to one,
-  use the arrow keys or scroll to move around, and drag windows between workspaces or
-  onto a new empty slot. Start typing to search with your launcher
-  (`overview.launcher`, e.g. fuzzel): it's started in the background when the overview
-  opens, so it appears instantly with what you typed.
+- **Workspace rows:** move left and right along a row, and up and down between rows.
+  Each row remembers the workspace you were last on, and moving up or down lands there.
+  Going past the end of a row (or above the top row or below the bottom one) opens a
+  new workspace, but only from a workspace with windows. Workspaces that empty out are
+  skipped and removed the next time you move, and the rest close up.
+- **Overview:** shows every workspace with windows, each row centred on the workspace it
+  remembers. Click or press Enter to go to one, use the arrow keys or scroll to move
+  around (a scroll sticks to horizontal or vertical and snaps onto a workspace), and
+  drag windows between workspaces or onto a new slot at the end of a row. Start typing
+  to search with your launcher (`overview.launcher`, e.g. fuzzel): it's started in the
+  background when the overview opens, so it appears instantly with what you typed.
 - **Alt-tab:** a quick tap flips between the last two windows. Hold to see tiles, then
   pick with Tab/Shift+Tab, the arrow keys or the mouse; release the modifier to switch.
 - **Touchpad gestures:** 3-finger swipe switches workspaces, 4-finger swipe up/down

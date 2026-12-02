@@ -27,7 +27,7 @@ use smithay::{
 };
 
 use crate::{
-    layout::grid::Coord,
+    layout::rows::Coord,
     shaders::RoundedElement,
     shell::{
         PointerHit, has_ssd,
@@ -62,7 +62,6 @@ const OSD_CELL: (i32, i32) = (36, 22);
 const OSD_GAP: i32 = 6;
 const OSD_PAD: i32 = 12;
 const OSD_BG: [f32; 4] = [0.05, 0.05, 0.07, 0.88];
-const OSD_HOLE: [f32; 4] = [0.11, 0.11, 0.13, 1.0];
 const OSD_EMPTY: [f32; 4] = [0.20, 0.20, 0.23, 1.0];
 const OSD_ACTIVE: [f32; 4] = [0.50, 0.52, 0.57, 1.0];
 const OSD_CURRENT: [f32; 4] = [0.36, 0.56, 0.96, 1.0];
@@ -449,8 +448,8 @@ fn outline(
 }
 
 impl XrossState {
-    /// The workspace grid as a small map in the middle of the output: holes in the grid
-    /// are dark, empty workspaces dim, active ones grey, the current one blue.
+    /// The workspace rows as a small map in the middle of the output, centred like the
+    /// overview: empty workspaces dim, occupied ones grey, the current one blue.
     fn workspace_osd_elements(
         &self,
         output_geo: Rectangle<i32, Logical>,
@@ -476,7 +475,7 @@ impl XrossState {
                     Some((_, _, true)) => OSD_CURRENT,
                     Some((_, true, _)) => OSD_ACTIVE,
                     Some(_) => OSD_EMPTY,
-                    None => OSD_HOLE,
+                    None => continue,
                 };
                 let (cx, cy) = (x - x0, y - y0);
                 let buf = &mut bufs.cells[(cy * cols + cx) as usize];

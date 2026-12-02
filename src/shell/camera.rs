@@ -1,8 +1,8 @@
-//! The workspace camera: which part of the 2D grid is on screen.
+//! The workspace camera: which part of the workspace rows is on screen.
 //!
 //! When idle it sits on the current workspace. Switches animate it with a spring;
-//! swipes drive it directly and hand their release velocity to the spring. The grid
-//! is compacted only once the camera settles, so nothing reshuffles mid-motion.
+//! swipes drive it directly and hand their release velocity to the spring. Empty
+//! workspaces are pruned only once the camera settles, so nothing moves mid-slide.
 
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use crate::{
         swipe::{self, Axis, SwipeTracker},
     },
     input::binds::Dir,
-    layout::grid::{Coord, neighbour},
+    layout::rows::Coord,
     state::XrossState,
 };
 
@@ -32,7 +32,7 @@ const EMULATED_IDLE: Duration = Duration::from_millis(120);
 #[derive(Debug)]
 pub struct Gesture {
     tracker: SwipeTracker,
-    /// The logical current workspace when the swipe began.
+    /// Display position of the current workspace when the swipe began.
     origin: Coord,
     /// Camera position when it began (may be mid-animation, so fractional).
     start: (f64, f64),
@@ -46,8 +46,8 @@ pub struct Camera {
     x: Option<Animation>,
     y: Option<Animation>,
     pub gesture: Option<Gesture>,
-    /// A switch happened; compact the grid once the camera settles.
-    pending_compact: bool,
+    /// A switch happened; prune empty workspaces once the camera settles.
+    pending_prune: bool,
 }
 
 impl Camera {
@@ -77,15 +77,15 @@ impl XrossState {
         self.start_time.elapsed()
     }
 
-    /// Camera position in grid coordinates.
+    /// Camera position in display coordinates (see [`crate::layout::rows::Rows::display`]).
     pub fn camera_pos(&self, now: Duration) -> (f64, f64) {
-        let cur = self.workspaces.current();
+        let cur = self.current_display();
         let cam = &self.camera;
         let mut pos = (cam.x.map_or(cur.0 as f64, |a| a.value(now)), cam.y.map_or(cur.1 as f64, |a| a.value(now)));
         if let Some(g) = &cam.gesture
             && let Some(axis) = g.tracker.axis()
         {
-            let (neg, pos_ok) = self.gesture_allowed(g.origin, axis);
+            let (neg, pos_ok) = self.gesture_allowed(axis);
             let (origin, start) = match axis {
                 Axis::X => (g.origin.0 as f64, g.start.0),
                 Axis::Y => (g.origin.1 as f64, g.start.1),
@@ -99,10 +99,10 @@ impl XrossState {
         pos
     }
 
-    /// Which way a swipe on `axis` from `origin` may go: (negative, positive).
-    fn gesture_allowed(&self, origin: Coord, axis: Axis) -> (bool, bool) {
+    /// Which way a swipe on `axis` from the current workspace may go: (negative, positive).
+    fn gesture_allowed(&self, axis: Axis) -> (bool, bool) {
         let (neg, pos) = dirs_of(axis);
-        let can = |dir| self.can_switch_from(origin, dir);
+        let can = |dir| self.switch_target(dir).is_some();
         (can(neg), can(pos))
     }
 
@@ -110,7 +110,7 @@ impl XrossState {
     fn animate_camera_home(&mut self, velocity: Option<(Axis, f64)>) {
         let now = self.now();
         let (px, py) = self.camera_pos(now);
-        let cur = self.workspaces.current();
+        let cur = self.current_display();
         let v = |axis| velocity.filter(|(a, _)| *a == axis).map(|(_, v)| v);
         let mk = |prev: Option<Animation>, from: f64, to: f64, vel: Option<f64>| match (prev, vel) {
             (_, Some(vel)) => Some(Animation::new(from, to, vel, switch_spring(), now)),
@@ -134,7 +134,7 @@ impl XrossState {
 
     /// A switch landed on the current workspace: slide there.
     pub fn animate_switch(&mut self) {
-        self.camera.pending_compact = true;
+        self.camera.pending_prune = true;
         self.animate_camera_home(None);
     }
 
@@ -142,7 +142,7 @@ impl XrossState {
     pub fn bump(&mut self, dir: Dir) {
         let now = self.now();
         let (px, py) = self.camera_pos(now);
-        let cur = self.workspaces.current();
+        let cur = self.current_display();
         let (axis, sign) = axis_of(dir);
         let a = |from: f64, to: i32| Some(Animation::new(from, to as f64, sign * BUMP_VELOCITY, switch_spring(), now));
         match axis {
@@ -152,11 +152,14 @@ impl XrossState {
     }
 
     pub fn gesture_begin(&mut self, emulated: bool) {
+        // Drop workspaces emptied in the background first, so the neighbour sliding in is
+        // the one the swipe lands on.
+        self.prune_workspaces();
         let now = self.now();
         let start = self.camera_pos(now);
         self.camera.gesture = Some(Gesture {
             tracker: SwipeTracker::default(),
-            origin: self.workspaces.current(),
+            origin: self.current_display(),
             start,
             emulated,
             last_event: now,
@@ -205,7 +208,7 @@ impl XrossState {
             // Never moved far enough to pick an axis.
             return;
         };
-        let (neg_ok, pos_ok) = self.gesture_allowed(g.origin, axis);
+        let (neg_ok, pos_ok) = self.gesture_allowed(axis);
         let (origin, start) = match axis {
             Axis::X => (g.origin.0 as f64, g.start.0),
             Axis::Y => (g.origin.1 as f64, g.start.1),
@@ -228,9 +231,10 @@ impl XrossState {
         if step != 0 {
             let (neg, posd) = dirs_of(axis);
             let dir = if step > 0 { posd } else { neg };
-            let to = neighbour(g.origin, dir);
-            self.enter_workspace(to);
-            self.camera.pending_compact = true;
+            if let Some(to) = self.switch_target(dir) {
+                self.enter_workspace(to);
+            }
+            self.camera.pending_prune = true;
         }
         self.animate_camera_home(Some((axis, velocity)));
     }
@@ -240,10 +244,10 @@ impl XrossState {
         self.camera.x = None;
         self.camera.y = None;
         self.camera.gesture = None;
-        self.camera.pending_compact = true;
+        self.camera.pending_prune = true;
     }
 
-    /// Grid coordinates moved by `d` (compaction): move any running camera animation along.
+    /// Display coordinates moved by `d` (see [`Self::reflow`]): move any running camera animation along.
     pub fn shift_camera(&mut self, d: (f64, f64)) {
         let now = self.now();
         let shift = |a: Option<Animation>, by: f64| {
@@ -253,7 +257,7 @@ impl XrossState {
         self.camera.y = shift(self.camera.y, d.1);
     }
 
-    /// Per-frame: drop finished animations, and compact once everything has settled.
+    /// Per-frame: drop finished animations, and prune once everything has settled.
     pub fn tick_camera(&mut self) {
         let now = self.now();
         if self.camera.x.is_some_and(|a| a.is_done(now)) {
@@ -262,10 +266,10 @@ impl XrossState {
         if self.camera.y.is_some_and(|a| a.is_done(now)) {
             self.camera.y = None;
         }
-        // Wait for the overview too: compacting mid-zoom would move workspaces under it.
-        if !self.camera.is_moving() && !self.overview_active() && self.camera.pending_compact {
-            self.camera.pending_compact = false;
-            self.compact_workspaces();
+        // Wait for the overview too: pruning mid-zoom would move workspaces under it.
+        if !self.camera.is_moving() && !self.overview_active() && self.camera.pending_prune {
+            self.camera.pending_prune = false;
+            self.prune_workspaces();
         }
     }
 }
