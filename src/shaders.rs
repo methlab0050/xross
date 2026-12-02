@@ -13,7 +13,8 @@ use smithay::{
     utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 
-/// Texture shader that fades out everything outside `clip_rect` (rounded by `radius`).
+/// Texture shader that fades out everything outside `clip_rect` (rounded by `radius`)
+/// and outside `tile_rect` (rounded by `tile_radius`: the overview tile it sits in).
 /// `v_coords * coord_scale + coord_offset` maps texture coordinates to output pixels.
 const ROUNDED_TEX: &str = r#"
 //_DEFINES_
@@ -40,11 +41,13 @@ uniform vec2 coord_scale;
 uniform vec2 coord_offset;
 uniform vec4 clip_rect;
 uniform float radius;
+uniform vec4 tile_rect;
+uniform float tile_radius;
 
-float coverage(vec2 pos) {
-    vec2 half_size = clip_rect.zw * 0.5;
-    vec2 q = abs(pos - (clip_rect.xy + half_size)) - (half_size - vec2(radius));
-    float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+float coverage(vec2 pos, vec4 rect, float r) {
+    vec2 half_size = rect.zw * 0.5;
+    vec2 q = abs(pos - (rect.xy + half_size)) - (half_size - vec2(r));
+    float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
     return clamp(0.5 - dist, 0.0, 1.0);
 }
 
@@ -57,7 +60,8 @@ void main() {
     color = color * alpha;
 #endif
 
-    color *= coverage(v_coords * coord_scale + coord_offset);
+    vec2 pos = v_coords * coord_scale + coord_offset;
+    color *= coverage(pos, clip_rect, radius) * coverage(pos, tile_rect, tile_radius);
 
 #if defined(DEBUG_FLAGS)
     if (tint == 1.0)
@@ -105,7 +109,8 @@ void main() {
 
 /// A filled rectangle with per-corner radii (top-left, top-right, bottom-right,
 /// bottom-left), anti-aliased. `extend` pretends the shape continues that many pixels
-/// below the drawn area (a title bar is the top of a taller rounded window).
+/// below the drawn area (a title bar is the top of a taller rounded window). With
+/// `stroke` > 0, only an outline that thick is drawn, inside the shape.
 const ROUNDED_RECT: &str = r#"
 precision highp float;
 varying vec2 v_coords;
@@ -118,6 +123,7 @@ uniform float tint;
 uniform vec4 color;
 uniform vec4 radii;
 uniform float extend;
+uniform float stroke;
 
 void main() {
     vec2 shape = size + vec2(0.0, extend);
@@ -127,6 +133,8 @@ void main() {
     vec2 q = abs(p) - (shape * 0.5 - vec2(r));
     float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
     float a = clamp(0.5 - dist, 0.0, 1.0);
+    if (stroke > 0.0)
+        a -= clamp(0.5 - (dist + stroke), 0.0, 1.0);
     vec4 c = vec4(color.rgb * color.a, color.a) * a * alpha;
 #if defined(DEBUG_FLAGS)
     if (tint == 1.0)
@@ -154,6 +162,8 @@ impl Shaders {
                     name("coord_offset", UniformType::_2f),
                     name("clip_rect", UniformType::_4f),
                     name("radius", UniformType::_1f),
+                    name("tile_rect", UniformType::_4f),
+                    name("tile_radius", UniformType::_1f),
                 ],
             )?,
             shadow: renderer.compile_custom_pixel_shader(
@@ -167,7 +177,12 @@ impl Shaders {
             )?,
             rounded_rect: renderer.compile_custom_pixel_shader(
                 ROUNDED_RECT,
-                &[name("color", UniformType::_4f), name("radii", UniformType::_4f), name("extend", UniformType::_1f)],
+                &[
+                    name("color", UniformType::_4f),
+                    name("radii", UniformType::_4f),
+                    name("extend", UniformType::_1f),
+                    name("stroke", UniformType::_1f),
+                ],
             )?,
         })
     }
@@ -183,6 +198,8 @@ pub struct RoundedElement<E> {
     /// Clip rectangle and radius, in output pixels.
     clip: Rectangle<f64, Physical>,
     radius: f64,
+    /// A second rounded clip (the overview tile), in output pixels.
+    tile: Option<(Rectangle<f64, Physical>, f64)>,
 }
 
 impl<E> RoundedElement<E> {
@@ -192,8 +209,9 @@ impl<E> RoundedElement<E> {
         tex_size: Size<i32, Buffer>,
         clip: Rectangle<f64, Physical>,
         radius: f64,
+        tile: Option<(Rectangle<f64, Physical>, f64)>,
     ) -> Self {
-        Self { inner, program, tex_size: tex_size.to_f64(), clip, radius }
+        Self { inner, program, tex_size: tex_size.to_f64(), clip, radius, tile }
     }
 }
 
@@ -256,6 +274,8 @@ impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for RoundedElem
         let coord_scale = ((self.tex_size.w * sx) as f32, (self.tex_size.h * sy) as f32);
         let coord_offset = ((dst.loc.x as f64 - src.loc.x * sx) as f32, (dst.loc.y as f64 - src.loc.y * sy) as f32);
         let c = self.clip;
+        // No tile: a rectangle far bigger than any output, so it clips nothing.
+        let (t, tile_radius) = self.tile.unwrap_or((Rectangle::new((-1e6, -1e6).into(), (2e6, 2e6).into()), 0.0));
         frame.override_default_tex_program(
             self.program.clone(),
             vec![
@@ -263,6 +283,8 @@ impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for RoundedElem
                 Uniform::new("coord_offset", coord_offset),
                 Uniform::new("clip_rect", (c.loc.x as f32, c.loc.y as f32, c.size.w as f32, c.size.h as f32)),
                 Uniform::new("radius", self.radius as f32),
+                Uniform::new("tile_rect", (t.loc.x as f32, t.loc.y as f32, t.size.w as f32, t.size.h as f32)),
+                Uniform::new("tile_radius", tile_radius as f32),
             ],
         );
         let res = self.inner.draw(frame, src, dst, damage, opaque_regions, cache);

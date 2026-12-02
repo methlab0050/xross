@@ -55,6 +55,12 @@ grabs Super.
 | Terminal | Ctrl+` | Ctrl+` |
 | Quit | Ctrl+Alt+Backspace | Ctrl+Alt+Backspace |
 
+A few actions have no default bind, for you to add if you want them:
+
+- `workspace N`: go to the Nth workspace of the current row (`"Super+1" = "workspace 1"`).
+- `move-workspace left|right`: move the current workspace along its row.
+- `move-row up|down`: move the current row above or below its neighbour.
+
 `--binds dev|prod` or `general.binds` in the config picks the profile. Mouse
 move/resize uses the profile's modifier. Ctrl+Alt+F1..F12 (switching VTs) is always
 built in.

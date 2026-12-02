@@ -205,11 +205,15 @@ pub struct Overview {
     /// Typing in the overview closes it and starts this (through `sh -c`), passing on
     /// what was typed. Unset: typing does nothing.
     pub launcher: Option<String>,
+    /// Corner radius of workspace tiles in the overview (logical px); 0 for square.
+    pub corner_radius: f64,
+    /// Space between workspace tiles in the overview (logical px).
+    pub gap: f64,
 }
 
 impl Default for Overview {
     fn default() -> Self {
-        Self { scale: 0.25, launcher: None }
+        Self { scale: 0.25, launcher: None, corner_radius: 12.0, gap: 24.0 }
     }
 }
 
@@ -290,6 +294,12 @@ impl Config {
         }
         if !(0.05..=1.0).contains(&self.overview.scale) {
             out.push(format!("overview.scale: {} is outside 0.05..1.0", self.overview.scale));
+        }
+        if !(0.0..=64.0).contains(&self.overview.corner_radius) {
+            out.push(format!("overview.corner_radius: {} is outside 0..64", self.overview.corner_radius));
+        }
+        if !(0.0..=256.0).contains(&self.overview.gap) {
+            out.push(format!("overview.gap: {} is outside 0..256", self.overview.gap));
         }
         if self.gestures.swipe_px_per_workspace <= 0.0 {
             out.push("gestures.swipe_px_per_workspace must be positive".into());

@@ -65,6 +65,8 @@ impl XrossState {
             }
             Action::Snap(dir) => self.snap_focused(dir),
             Action::Workspace(dir) => self.switch_workspace(dir),
+            Action::WorkspaceNumber(n) => self.switch_to_nth_workspace(n),
+            Action::MoveWorkspace(dir) => self.reorder_workspace(dir),
             Action::MoveToWorkspace(dir) => self.move_window_to_workspace(dir),
             Action::SwitcherNext => self.switcher_step(false),
             Action::SwitcherPrev => self.switcher_step(true),

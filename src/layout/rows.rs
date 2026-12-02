@@ -271,6 +271,35 @@ impl<W> Rows<W> {
         }
     }
 
+    /// The `n`th workspace (1-based) of the current row, if there is one.
+    pub fn nth_in_row(&self, n: usize) -> Option<Target> {
+        let row = self.current;
+        (n >= 1 && n <= self.rows[row].items.len()).then(|| Target::At(Pos { row, col: n - 1 }))
+    }
+
+    /// Reorder: swap the current workspace with its neighbour in the row (left/right),
+    /// or the current row with the row above or below (up/down). The current workspace
+    /// stays current. Returns whether anything moved.
+    pub fn move_current(&mut self, dir: Dir) -> bool {
+        let cur = self.current();
+        match dir {
+            Dir::Left | Dir::Right => {
+                let row = &mut self.rows[cur.row];
+                let to = if dir == Dir::Left { cur.col.checked_sub(1) } else { Some(cur.col + 1) };
+                let Some(to) = to.filter(|&c| c < row.items.len()) else { return false };
+                row.items.swap(cur.col, to);
+                row.active = to;
+            }
+            Dir::Up | Dir::Down => {
+                let to = if dir == Dir::Up { cur.row.checked_sub(1) } else { Some(cur.row + 1) };
+                let Some(to) = to.filter(|&r| r < self.rows.len()) else { return false };
+                self.rows.swap(cur.row, to);
+                self.current = to;
+            }
+        }
+        true
+    }
+
     /// Display positions where a new workspace could be dropped: both ends of every row,
     /// and a new row above and below.
     pub fn slots(&self) -> Vec<(Target, Coord)> {
@@ -497,6 +526,43 @@ mod tests {
         assert_eq!(r.step(Pos { row: 0, col: 0 }, Dir::Down, shown), Some(Pos { row: 1, col: 2 }));
         assert_eq!(r.step(from, Dir::Right, shown), Some(Pos { row: 1, col: 1 }));
         assert_eq!(r.step(from, Dir::Left, shown), None);
+    }
+
+    #[test]
+    fn nth_in_row_is_one_based_and_bounded() {
+        let mut w = World::new();
+        w.open_app();
+        assert!(w.go(Dir::Right));
+        w.open_app(); // [0, 1]
+        assert_eq!(w.rows.nth_in_row(1), Some(Target::At(Pos { row: 0, col: 0 })));
+        assert_eq!(w.rows.nth_in_row(2), Some(Target::At(Pos { row: 0, col: 1 })));
+        assert_eq!(w.rows.nth_in_row(0), None);
+        assert_eq!(w.rows.nth_in_row(3), None);
+    }
+
+    #[test]
+    fn move_current_reorders_and_keeps_it_current() {
+        let mut w = World::new();
+        w.open_app();
+        assert!(w.go(Dir::Right));
+        w.open_app();
+        assert!(w.go(Dir::Right));
+        w.open_app(); // [0, 1, 2], on 2
+        assert!(!w.rows.move_current(Dir::Right), "already at the end");
+        assert!(w.rows.move_current(Dir::Left));
+        assert_eq!(w.layout(), vec![vec![0, 2, 1]]);
+        assert_eq!(w.name(), 2);
+        assert!(w.rows.move_current(Dir::Left));
+        assert_eq!(w.layout(), vec![vec![2, 0, 1]]);
+        assert!(!w.rows.move_current(Dir::Left));
+
+        assert!(w.go(Dir::Up));
+        w.open_app(); // a row above: [[3], [2, 0, 1]]
+        assert!(!w.rows.move_current(Dir::Up));
+        assert!(w.rows.move_current(Dir::Down));
+        assert_eq!(w.layout(), vec![vec![2, 0, 1], vec![3]]);
+        assert_eq!(w.name(), 3);
+        assert_eq!(w.rows.current(), Pos { row: 1, col: 0 });
     }
 
     /// Random walks: after each navigation, nothing empty is left except the current

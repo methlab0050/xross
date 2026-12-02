@@ -34,8 +34,6 @@ use crate::{
     state::XrossState,
 };
 
-/// Gap between workspaces in the overview (logical px).
-const OVERVIEW_GAP: f64 = 24.0;
 fn overview_spring() -> SpringParams {
     let a = &crate::config::current().animations;
     a.params(a.overview, 0.0005)
@@ -193,7 +191,7 @@ impl XrossState {
         let pc = p.clamp(0.0, 1.0);
         let out = self.output_rect().size.to_f64();
         let scale = 1.0 - (1.0 - crate::config::current().overview.scale) * p;
-        let gap = WORKSPACE_GAP as f64 * (1.0 - pc) + OVERVIEW_GAP * pc;
+        let gap = WORKSPACE_GAP as f64 * (1.0 - pc) + crate::config::current().overview.gap * pc;
         // Where the zoom ends up at p = 0: the camera, except while swiping the open
         // overview closed, which lands on the selected workspace.
         let home = if self.overview.open && self.overview.gesture.is_some() {
@@ -204,6 +202,12 @@ impl XrossState {
         let ovc = self.overview_center(now);
         let center = (home.0 + (ovc.0 - home.0) * pc, home.1 + (ovc.1 - home.1) * pc);
         Frame { p, scale, spacing: (out.w * scale + gap, out.h * scale + gap), center, out_size: out }
+    }
+
+    /// Corner radius of the overview tiles this frame (logical px): `overview.corner_radius`
+    /// once open, easing to square as the overview closes onto a full-size workspace.
+    pub fn overview_tile_radius(&self, now: Duration) -> f64 {
+        crate::config::current().overview.corner_radius * self.overview_progress(now).clamp(0.0, 1.0)
     }
 
     fn shift_of(&self, id: WsId, now: Duration) -> (f64, f64) {

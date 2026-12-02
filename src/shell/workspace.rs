@@ -141,6 +141,40 @@ impl XrossState {
         self.animate_switch();
     }
 
+    /// Go to the `n`th workspace (1-based) of the current row, if there is one.
+    pub fn switch_to_nth_workspace(&mut self, n: usize) {
+        if self.camera.gesture.is_some() {
+            return;
+        }
+        self.prune_workspaces();
+        match self.workspaces.nth_in_row(n) {
+            Some(Target::At(p)) if p == self.workspaces.current() => self.show_workspace_osd(),
+            Some(to) => {
+                self.enter_workspace(to);
+                self.animate_switch();
+            }
+            None => {
+                tracing::debug!(n, rows = %self.rows_map(), "no such workspace in this row");
+                self.show_workspace_osd();
+            }
+        }
+    }
+
+    /// Move the current workspace along its row (left/right), or its whole row up or
+    /// down. Everything else slides out of the way; the view stays on it.
+    pub fn reorder_workspace(&mut self, dir: Dir) {
+        if self.camera.gesture.is_some() {
+            return;
+        }
+        self.prune_workspaces();
+        if self.reflow(|s| s.workspaces.move_current(dir)) {
+            tracing::debug!(?dir, rows = %self.rows_map(), "moved workspace");
+        } else {
+            self.bump(dir);
+        }
+        self.show_workspace_osd();
+    }
+
     /// Take the focused window along to the neighbouring workspace. Its snap slot comes
     /// with it (displacing windows there by the usual rules).
     pub fn move_window_to_workspace(&mut self, dir: Dir) {

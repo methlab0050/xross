@@ -169,7 +169,7 @@ fn snapshot(
     let radius_px = crate::config::current().appearance.corner_radius * scale;
     let mut elements: Vec<OutputRenderElement> = Vec::new();
     if with_title && let Some(shaders) = shaders {
-        let style = DecorationStyle { focused: false, close_hovered: false, rounded };
+        let style = DecorationStyle { focused: false, close_hovered: false, rounded, tile_corners: (0.0, 0.0) };
         elements.extend(
             ssd::render_elements(renderer, shaders, window, content, Point::default(), scale_f, style, 1.0)
                 .into_iter()
@@ -192,6 +192,7 @@ fn snapshot(
                         tex_size,
                         frame.to_f64().to_physical(scale),
                         radius_px,
+                        None,
                     )));
                 }
             }

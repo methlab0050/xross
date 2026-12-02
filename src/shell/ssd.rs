@@ -94,14 +94,14 @@ const TEXT_UNFOCUSED: [u8; 3] = [140, 142, 152];
 /// A shader element kept across frames so its id is stable; rebuilt only when its
 /// alpha changes, re-uploaded only when its uniforms change.
 #[derive(Default)]
-struct CachedShader {
+pub(crate) struct CachedShader {
     element: Option<PixelShaderElement>,
     uniforms: Vec<Uniform<'static>>,
     alpha: f32,
 }
 
 impl CachedShader {
-    fn get(
+    pub(crate) fn get(
         &mut self,
         program: &GlesPixelProgram,
         area: Rectangle<i32, Logical>,
@@ -157,6 +157,9 @@ pub struct DecorationStyle {
     pub close_hovered: bool,
     /// Round the top corners (floating windows; not maximized or edge-to-edge tiles).
     pub rounded: bool,
+    /// Top-left and top-right radii (logical px, unscaled) for a bar that lines up with
+    /// a rounded overview tile's corners; 0 when it doesn't.
+    pub tile_corners: (f32, f32),
 }
 
 fn rgba(c: [f32; 4]) -> (f32, f32, f32, f32) {
@@ -183,6 +186,7 @@ pub fn render_elements(
     let close = close_rect(content);
     let local = |r: Rectangle<i32, Logical>| Rectangle::new(r.loc - output_loc, r.size);
     let radius = if style.rounded { crate::config::current().appearance.corner_radius as f32 } else { 0.0 };
+    let (tl, tr) = (radius.max(style.tile_corners.0), radius.max(style.tile_corners.1));
     let int_scale = scale.x.ceil().max(1.0) as i32;
     let title = super::switcher::window_title(window);
 
@@ -261,6 +265,7 @@ pub fn render_elements(
                 Uniform::new("color", rgba(color)),
                 Uniform::new("radii", (r, r, r, r)),
                 Uniform::new("extend", 0.0f32),
+                Uniform::new("stroke", 0.0f32),
             ]
         };
         match cache.close_icon.as_ref().and_then(|(_, b)| b.as_ref()) {
@@ -305,9 +310,10 @@ pub fn render_elements(
             local(bar),
             vec![
                 Uniform::new("color", rgba(bar_color)),
-                Uniform::new("radii", (radius, radius, 0.0, 0.0)),
+                Uniform::new("radii", (tl, tr, 0.0, 0.0)),
                 // The window continues below the bar, so round it as part of that shape.
-                Uniform::new("extend", radius * 2.0),
+                Uniform::new("extend", tl.max(tr) * 2.0),
+                Uniform::new("stroke", 0.0f32),
             ],
             alpha,
         )));

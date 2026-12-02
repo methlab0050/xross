@@ -71,8 +71,9 @@ impl XrossState {
                 state.run_pending_startup_commands();
             }
         });
-        if let Err(err) = res {
-            tracing::error!(%err, "failed to insert Xwayland source");
+        match res {
+            Ok(token) => self.xwayland_source = Some(token),
+            Err(err) => tracing::error!(%err, "failed to insert Xwayland source"),
         }
     }
 

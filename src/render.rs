@@ -18,7 +18,7 @@ use smithay::{
             surface::{WaylandSurfaceRenderElement, WaylandSurfaceTexture, render_elements_from_surface_tree},
             utils::{CropRenderElement, RescaleRenderElement},
         },
-        gles::GlesRenderer,
+        gles::{GlesRenderer, Uniform},
     },
     desktop::{Window, layer_map_for_output},
     output::Output,
@@ -52,6 +52,8 @@ smithay::backend::renderer::element::render_elements! {
     PlainDecoration=DecorationElement,
     /// Shadows behind decorated windows.
     Shadow=CropRenderElement<smithay::backend::renderer::gles::element::PixelShaderElement>,
+    /// Rounded overview tiles and the selection ring.
+    Shape=smithay::backend::renderer::gles::element::PixelShaderElement,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
     /// Snapshots of closing windows.
     Closing=CropRenderElement<smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>>,
@@ -87,6 +89,10 @@ pub struct OverviewBuffers {
     tiles: HashMap<WsId, SolidColorBuffer>,
     slots: HashMap<Coord, SolidColorBuffer>,
     ring: [SolidColorBuffer; 4],
+    // The same, rounded (when the shaders compiled).
+    tile_shapes: HashMap<WsId, ssd::CachedShader>,
+    slot_shapes: HashMap<Coord, ssd::CachedShader>,
+    ring_shape: ssd::CachedShader,
 }
 
 fn solid(
@@ -103,7 +109,8 @@ fn solid(
 
 impl XrossState {
     /// Draw `window` with its content filling `target` (output-local), title bar scaled
-    /// by `deco_scale`, everything cropped to `crop`.
+    /// by `deco_scale`, everything cropped to `crop`. With `crop_radius` (physical px),
+    /// the content is also clipped to `crop` with rounded corners (an overview tile).
     #[allow(clippy::too_many_arguments)]
     fn push_window(
         &self,
@@ -113,6 +120,7 @@ impl XrossState {
         target: Rectangle<f64, Logical>,
         deco_scale: f64,
         crop: Rectangle<i32, Physical>,
+        crop_radius: f64,
         alpha: f32,
         style: Option<DecorationStyle>,
         scale: Scale<f64>,
@@ -138,12 +146,18 @@ impl XrossState {
             target.size + smithay::utils::Size::from((0.0, title_h)),
         );
         let clip = frame.to_physical(scale);
+        let tile_clip = (crop_radius > 0.0).then(|| (crop.to_f64(), crop_radius));
+        let window_radius = if rounded { radius_px } else { 0.0 };
 
         for e in
             window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, surface_loc, scale, alpha)
         {
             let tex_size = match e.texture() {
-                WaylandSurfaceTexture::Texture(t) if rounded && e.transform() == Transform::Normal => Some(t.size()),
+                WaylandSurfaceTexture::Texture(t)
+                    if (rounded || tile_clip.is_some()) && e.transform() == Transform::Normal =>
+                {
+                    Some(t.size())
+                }
                 _ => None,
             };
             let e = RescaleRenderElement::from_element(e, origin, stretch);
@@ -154,7 +168,8 @@ impl XrossState {
                     s.rounded_tex.clone(),
                     size,
                     clip,
-                    radius_px,
+                    window_radius,
+                    tile_clip,
                 ))),
                 _ => elements.push(OutputRenderElement::Window(e)),
             }
@@ -162,6 +177,17 @@ impl XrossState {
 
         if let (Some(mut style), Some(shaders)) = (style.filter(|_| ssd), shaders.as_ref()) {
             style.rounded = rounded;
+            if let Some((tile, r)) = tile_clip {
+                // Where the bar lines up with a rounded tile corner, round it to match
+                // (cropping alone would leave it square).
+                let tile = tile.to_logical(scale);
+                let near = |a: f64, b: f64| (a - b).abs() < 1.5;
+                let top = near(frame.loc.y, tile.loc.y);
+                let r = (r / scale.x / deco_scale) as f32;
+                let left = top && near(frame.loc.x, tile.loc.x);
+                let right = top && near(frame.loc.x + frame.size.w, tile.loc.x + tile.size.w);
+                style.tile_corners = (if left { r } else { 0.0 }, if right { r } else { 0.0 });
+            }
             // Lay the title bar out at full size anchored at the content origin, then
             // scale it around that origin like the content.
             let unscaled = Rectangle::new(target.loc, target.size.downscale(deco_scale)).to_i32_round::<i32>();
@@ -248,7 +274,7 @@ impl XrossState {
 
         let output_crop = Rectangle::from_size(output_geo.size.to_physical_precise_round(scale));
         if let Some((window, target, s)) = self.dragged_window(now) {
-            self.push_window(renderer, &mut elements, &window, target, s, output_crop, DRAG_ALPHA, None, scale);
+            self.push_window(renderer, &mut elements, &window, target, s, output_crop, 0.0, DRAG_ALPHA, None, scale);
         }
 
         // Must run before locking the layer map below (pointer_hit locks it too).
@@ -293,6 +319,8 @@ impl XrossState {
         }
 
         let views = self.workspace_views(now);
+        // Overview tiles round their corners as they shrink (square at full size).
+        let tile_radius = self.overview_tile_radius(now);
         self.push_closing_windows(renderer, &mut elements, &views, output_geo, in_overview, scale);
         let full = Rectangle::from_size(output_geo.size.to_f64());
         for window in self.space.elements().rev() {
@@ -331,16 +359,19 @@ impl XrossState {
             }
             // Crop to the window's own workspace so nothing spills into a neighbour.
             let crop = tile.to_physical_precise_round(scale);
+            let tile_radius = if workspace_of(window).is_some() { tile_radius * scale.x } else { 0.0 };
             let style = DecorationStyle {
                 focused: focused.as_ref() == Some(window),
                 close_hovered: hovered_close.as_ref() == Some(window),
-                rounded: false, // decided in push_window
+                rounded: false,           // decided in push_window
+                tile_corners: (0.0, 0.0), // likewise
             };
-            self.push_window(renderer, &mut elements, window, target, s, crop, alpha, Some(style), scale);
+            self.push_window(renderer, &mut elements, window, target, s, crop, tile_radius, alpha, Some(style), scale);
         }
 
         if in_overview {
-            elements.extend(self.overview_backdrop(&views, p.clamp(0.0, 1.0) as f32, scale));
+            let shaders = self.shaders(renderer);
+            elements.extend(self.overview_backdrop(&views, shaders.as_ref(), p.clamp(0.0, 1.0) as f32, scale));
         }
 
         if fullscreen_on_top {
@@ -390,42 +421,82 @@ impl XrossState {
 
     /// Overview tile backgrounds and the selection ring (front to back). Workspaces and
     /// drop slots (shown while dragging) all get the same half-transparent tile; the
-    /// overview only shows empty workspaces when you're on them.
+    /// overview only shows empty workspaces when you're on them. Tiles and the ring
+    /// round their corners by `overview.corner_radius` (square if the shaders failed).
     fn overview_backdrop(
         &self,
         views: &[crate::shell::overview::WsView],
+        shaders: Option<&crate::shaders::Shaders>,
         alpha: f32,
         scale: Scale<f64>,
     ) -> Vec<OutputRenderElement> {
         let now = self.start_time.elapsed();
         let slots = self.slot_views(now);
+        let radius = self.overview_tile_radius(now);
         let mut ui = self.overview_ui.borrow_mut();
         let ui = &mut *ui;
         let mut out = Vec::new();
-
-        // Selection ring (an outline, so it doesn't show through transparent tiles).
-        if let Some(r) = self.selection_rect(now) {
-            let ring = Rectangle::new(
-                r.loc - Point::from((RING_WIDTH, RING_WIDTH)),
-                r.size + Size::from((2.0 * RING_WIDTH, 2.0 * RING_WIDTH)),
-            );
-            out.extend(outline(&mut ui.ring, ring, RING_WIDTH, RING, alpha, scale));
-        }
-
         let tile_alpha = alpha * ACTIVE_TILE_ALPHA;
-        for s in &slots {
-            let buf = ui.slots.entry(s.coord).or_default();
-            out.push(OutputRenderElement::Solid(solid(buf, s.rect, TILE_BG, tile_alpha, scale)));
+
+        let Some(shaders) = shaders else {
+            // Square fallback.
+            if let Some(r) = self.selection_rect(now) {
+                out.extend(outline(&mut ui.ring, grow(r, RING_WIDTH), RING_WIDTH, RING, alpha, scale));
+            }
+            for s in &slots {
+                let buf = ui.slots.entry(s.coord).or_default();
+                out.push(OutputRenderElement::Solid(solid(buf, s.rect, TILE_BG, tile_alpha, scale)));
+            }
+            for v in views {
+                let Some(id) = v.id else { continue };
+                let buf = ui.tiles.entry(id).or_default();
+                out.push(OutputRenderElement::Solid(solid(buf, v.rect, TILE_BG, tile_alpha, scale)));
+            }
+            return out;
+        };
+
+        let shape = |cache: &mut ssd::CachedShader,
+                     rect: Rectangle<f64, Logical>,
+                     r: f64,
+                     stroke: f64,
+                     color: [f32; 4],
+                     a: f32| {
+            let r = r as f32;
+            OutputRenderElement::Shape(cache.get(
+                &shaders.rounded_rect,
+                rect.to_i32_round(),
+                vec![
+                    Uniform::new("color", (color[0], color[1], color[2], color[3])),
+                    Uniform::new("radii", (r, r, r, r)),
+                    Uniform::new("extend", 0.0f32),
+                    Uniform::new("stroke", stroke as f32),
+                ],
+                a,
+            ))
+        };
+        // Selection ring (an outline, so it doesn't show through transparent tiles),
+        // hugging the tile's rounded corners.
+        if let Some(r) = self.selection_rect(now) {
+            out.push(shape(&mut ui.ring_shape, grow(r, RING_WIDTH), radius + RING_WIDTH, RING_WIDTH, RING, alpha));
         }
-        ui.slots.retain(|c, _| slots.iter().any(|s| s.coord == *c));
+        for s in &slots {
+            let cache = ui.slot_shapes.entry(s.coord).or_default();
+            out.push(shape(cache, s.rect, radius, 0.0, TILE_BG, tile_alpha));
+        }
+        ui.slot_shapes.retain(|c, _| slots.iter().any(|s| s.coord == *c));
         for v in views {
             let Some(id) = v.id else { continue };
-            let buf = ui.tiles.entry(id).or_default();
-            out.push(OutputRenderElement::Solid(solid(buf, v.rect, TILE_BG, tile_alpha, scale)));
+            let cache = ui.tile_shapes.entry(id).or_default();
+            out.push(shape(cache, v.rect, radius, 0.0, TILE_BG, tile_alpha));
         }
-        ui.tiles.retain(|id, _| views.iter().any(|v| v.id == Some(*id)));
+        ui.tile_shapes.retain(|id, _| views.iter().any(|v| v.id == Some(*id)));
         out
     }
+}
+
+/// `rect` grown by `by` on every side.
+fn grow(rect: Rectangle<f64, Logical>, by: f64) -> Rectangle<f64, Logical> {
+    Rectangle::new(rect.loc - Point::from((by, by)), rect.size + Size::from((2.0 * by, 2.0 * by)))
 }
 
 /// A rectangle's outline, `width` thick, drawn inside `rect`.

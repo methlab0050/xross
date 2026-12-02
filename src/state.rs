@@ -4,7 +4,7 @@ use smithay::{
     desktop::{PopupManager, Space, Window},
     input::{Seat, SeatState, keyboard::Keycode, pointer::CursorImageStatus},
     reexports::{
-        calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, generic::Generic},
+        calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken, generic::Generic},
         wayland_server::{
             Display, DisplayHandle,
             backend::{ClientData, ClientId, DisconnectReason},
@@ -33,6 +33,10 @@ use crate::input::binds::Profile;
 pub struct XrossState {
     pub start_time: std::time::Instant,
     pub socket_name: OsString,
+    /// The listening socket and Xwayland sources, removed on exit so their files go
+    /// too (calloop never drops its sources by itself; see [`Self::release_sockets`]).
+    wayland_listener: Option<RegistrationToken>,
+    pub xwayland_source: Option<RegistrationToken>,
     pub display_handle: DisplayHandle,
     pub loop_handle: LoopHandle<'static, XrossState>,
     pub loop_signal: LoopSignal,
@@ -41,7 +45,7 @@ pub struct XrossState {
     /// Toplevels that exist but haven't committed a buffer yet.
     pub unmapped_windows: Vec<Window>,
     pub popups: PopupManager,
-    /// The 2D workspace grid; each workspace owns its snap layout.
+    /// The workspace rows; each workspace owns its snap layout.
     pub workspaces: crate::layout::rows::Rows<crate::shell::workspace::Workspace>,
     pub next_ws_id: crate::shell::workspace::WsId,
     pub camera: crate::shell::camera::Camera,
@@ -201,11 +205,13 @@ impl XrossState {
         seat.add_keyboard(Default::default(), 200, 25).unwrap();
         seat.add_pointer();
 
-        let socket_name = Self::init_wayland_listener(display, event_loop);
+        let (socket_name, wayland_listener) = Self::init_wayland_listener(display, event_loop);
 
         Self {
             start_time: std::time::Instant::now(),
             socket_name,
+            wayland_listener: Some(wayland_listener),
+            xwayland_source: None,
             display_handle: dh.clone(),
             loop_handle: event_loop.handle(),
             loop_signal: event_loop.get_signal(),
@@ -300,12 +306,15 @@ impl XrossState {
         }
     }
 
-    fn init_wayland_listener(display: Display<XrossState>, event_loop: &mut EventLoop<Self>) -> OsString {
+    fn init_wayland_listener(
+        display: Display<XrossState>,
+        event_loop: &mut EventLoop<Self>,
+    ) -> (OsString, RegistrationToken) {
         let listening_socket = ListeningSocketSource::new_auto().unwrap();
         let socket_name = listening_socket.socket_name().to_os_string();
         let loop_handle = event_loop.handle();
 
-        loop_handle
+        let token = loop_handle
             .insert_source(listening_socket, move |client_stream, _, state| {
                 if let Err(err) = state.display_handle.insert_client(client_stream, Arc::new(ClientState::default())) {
                     tracing::warn!(%err, "failed to insert client");
@@ -323,7 +332,16 @@ impl XrossState {
             })
             .unwrap();
 
-        socket_name
+        (socket_name, token)
+    }
+
+    /// Exit: drop the listening socket and Xwayland, which removes the Wayland socket
+    /// and lock in `$XDG_RUNTIME_DIR` and the X11 lock and socket in `/tmp`. Without
+    /// this they're left behind (harmless: the next start reclaims them, but untidy).
+    pub fn release_sockets(&mut self) {
+        for token in [self.wayland_listener.take(), self.xwayland_source.take()].into_iter().flatten() {
+            self.loop_handle.remove(token);
+        }
     }
 
     pub fn run_pending_startup_commands(&mut self) {

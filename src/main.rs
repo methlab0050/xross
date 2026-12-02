@@ -15,6 +15,7 @@ mod render;
 mod screenshot;
 mod shaders;
 mod shell;
+mod signals;
 mod state;
 mod ui;
 
@@ -110,6 +111,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<XrossState> = EventLoop::try_new()?;
     let display: Display<XrossState> = Display::new()?;
     let mut state = XrossState::new(&mut event_loop, display, profile);
+    // Termination signals take the same clean way out as the quit bind.
+    if let Err(err) = signals::init(&state.loop_handle, state.loop_signal.clone()) {
+        tracing::warn!(%err, "can't handle termination signals");
+    }
     // Before the backend, so outputs come up with the configured scale.
     state.binds_override = args.binds;
     state.scale_override = args.scale;
@@ -147,11 +152,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.start_xwayland();
 
     let res = event_loop.run(None, &mut state, |_| {});
+    tracing::info!("xross exiting");
+    state.release_sockets();
     if let Some(path) = ipc_path {
         let _ = std::fs::remove_file(path);
     }
+    if args.session {
+        forget_session_environment();
+    }
     res?;
     Ok(())
+}
+
+/// As a session we told the systemd user manager where our display is; take that back,
+/// so services started after we're gone don't try to connect to a dead socket. Bounded,
+/// so a stuck user manager can't hold up the exit.
+fn forget_session_environment() {
+    let child = std::process::Command::new("systemctl")
+        .args(["--user", "unset-environment", "WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"])
+        .stdin(std::process::Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else { return };
+    for _ in 0..20 {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Log to stdout and to a file (`--log PATH`, else `/xross/xross.log`).

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=xross
-Comment=A stacking Wayland compositor with a 2D workspace grid
+Comment=A stacking Wayland compositor with niri-style workspace rows
 Exec=xross --session
 Type=Application
 DesktopNames=xross

@@ -3,6 +3,8 @@
 Written against `e39d352`. It sits alongside the multi-monitor plan, and several items
 here are meant to be folded into that work rather than done twice (see
 [Sequence](#5-sequence)).
+Since then, `0cb04a2` replaced the 2D workspace grid with workspace rows; the
+multi-monitor plan predates that and will be redone on rows when that work resumes.
 
 How items are written:
 
@@ -460,14 +462,14 @@ The resize grab adds more. Each entry has its own `insert_if_missing` dance.
 **Change:**
 - `Workspace { id, tiling, windows: Vec<Window> }` (stacking order, bottom to top).
 - Only windows of visible workspaces are mapped in the `Space`. Workspace switches
-  map/unmap, after the camera settles, as compaction already waits.
+  map/unmap, after the camera settles, as pruning empty workspaces already waits.
 - The overview and the switcher draw from the workspace lists, not the Space.
 - `has_windows` becomes `!ws.windows.is_empty()`.
 - Watch out for X11 stacking (`raise_window`), focus on switch, MRU, and popups of hidden
   windows.
 
-**Verify:** grid tests unchanged; scripted nested scenarios for switch, drag-drop in the
-overview, and alt-tab across workspaces.
+**Verify:** workspace row tests unchanged; scripted nested scenarios for switch,
+drag-drop in the overview, and alt-tab across workspaces.
 
 ### R4. One queue for deferred actions (S–M)
 
@@ -835,8 +837,8 @@ reviewed separately):
 
 **Milestone B:** multi-monitor step 1 (DRM multi-CRTC, monitor config, mirror).
 
-**Milestone C:** multi-monitor step 2 (separate grids). It includes R1 stage 2 (`Wm` →
-groups), R3, R4, R5, R10 and O15. Then step 3 (span).
+**Milestone C:** multi-monitor step 2 (separate workspace rows per monitor). It
+includes R1 stage 2 (`Wm` → groups), R3, R4, R5, R10 and O15. Then step 3 (span).
 
 **Milestone D:**
 - O10 then O11 (capture).
