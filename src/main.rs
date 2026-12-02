@@ -5,6 +5,7 @@ mod backend;
 mod capture;
 mod config;
 mod cursor;
+mod events;
 mod focus;
 mod grabs;
 mod handlers;
@@ -40,7 +41,7 @@ struct Args {
     session: bool,
 }
 
-const USAGE: &str = "usage: xross [--session] [--backend winit|udev] [--binds dev|prod] [--scale FACTOR] [--config PATH] [--log PATH] [-c|--command CMD]\n       xross msg ACTION...   (run an action in the running xross, e.g. `xross msg workspace right`)";
+const USAGE: &str = "usage: xross [--session] [--backend winit|udev] [--binds dev|prod] [--scale FACTOR] [--config PATH] [--log PATH] [-c|--command CMD]\n       xross msg ACTION...   (run an action in the running xross, e.g. `xross msg workspace right`)\n       xross events          (follow workspace changes as JSON lines, for bars and widgets)";
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
@@ -90,6 +91,14 @@ fn parse_args() -> Result<Args, String> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Client mode: `xross msg snap left`.
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // `xross events`: follow the event stream (for bars and widgets).
+    if argv.first().map(String::as_str) == Some("events") {
+        if let Err(err) = events::follow() {
+            eprintln!("xross events: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if argv.first().map(String::as_str) == Some("msg") {
         if let Err(err) = ipc::send(&argv[1..].join(" ")) {
             eprintln!("xross msg: {err}");
@@ -149,12 +158,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Startup commands run once Xwayland is ready (or failed), so they inherit DISPLAY.
     state.pending_startup_commands.extend(args.command);
     let ipc_path = ipc::init(&mut state);
+    let events_path = events::init(&mut state);
     state.start_xwayland();
 
-    let res = event_loop.run(None, &mut state, |_| {});
+    let res = event_loop.run(None, &mut state, |state| state.publish_events());
     tracing::info!("xross exiting");
     state.release_sockets();
-    if let Some(path) = ipc_path {
+    for path in [ipc_path, events_path].into_iter().flatten() {
         let _ = std::fs::remove_file(path);
     }
     if args.session {

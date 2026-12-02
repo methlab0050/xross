@@ -268,7 +268,7 @@ impl XrossState {
 
         elements.extend(self.switcher_elements(renderer, scale));
 
-        if self.workspace_osd_visible() && !in_overview {
+        if self.workspace_osd_visible() && !in_overview && crate::config::current().appearance.workspace_osd {
             elements.extend(self.workspace_osd_elements(output_geo, scale).into_iter().map(OutputRenderElement::Solid));
         }
 

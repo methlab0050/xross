@@ -252,6 +252,9 @@ pub struct Appearance {
     pub font: String,
     /// Title text size (logical px).
     pub font_size: f64,
+    /// Show the workspace minimap for a moment after switching workspaces. Turn it off
+    /// to use your own (e.g. a quickshell widget fed by `xross events`).
+    pub workspace_osd: bool,
 }
 
 impl Default for Appearance {
@@ -266,6 +269,7 @@ impl Default for Appearance {
             icon_theme: "Adwaita".into(),
             font: "NotoSans Nerd Font".into(),
             font_size: 12.5,
+            workspace_osd: true,
         }
     }
 }

@@ -51,6 +51,8 @@ pub struct XrossState {
     pub camera: crate::shell::camera::Camera,
     /// When the workspace minimap OSD hides (time since start).
     pub ws_osd_until: Option<std::time::Duration>,
+    /// Clients of the event stream (`xross events`).
+    pub events: crate::events::Events,
     pub ws_osd: std::cell::RefCell<crate::render::OsdBuffers>,
     pub snap_combo: crate::input::combo::SnapCombo<Window>,
     /// Layout from before the current snap combo started (see [`crate::input::combo`]).
@@ -223,6 +225,7 @@ impl XrossState {
             next_ws_id: 0,
             camera: Default::default(),
             ws_osd_until: None,
+            events: Default::default(),
             ws_osd: Default::default(),
             snap_combo: Default::default(),
             snap_snapshot: None,

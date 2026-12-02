@@ -302,6 +302,7 @@ impl XrossState {
 
     fn show_workspace_osd(&mut self) {
         self.ws_osd_until = Some(self.start_time.elapsed() + OSD_DURATION);
+        self.events.osd_pending = true;
     }
 
     /// Re-send pointer focus after what's under the pointer changed without it moving.

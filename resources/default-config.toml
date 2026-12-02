@@ -84,6 +84,9 @@ icon_theme = "Adwaita"
 # "Noto Sans:bold"). Falls back to the default sans font if it isn't installed.
 font = "NotoSans Nerd Font"
 font_size = 12.5
+# Show a minimap of the workspace rows for a moment after switching workspaces. Turn
+# it off to draw your own, e.g. in quickshell, from `xross events` (see the README).
+workspace_osd = true
 
 # Keybinds: "Modifiers+Key" = "action", one table per profile. Your config's
 # [binds.dev] / [binds.prod] entries add to these: the same combo replaces the
@@ -97,6 +100,10 @@ font_size = 12.5
 # Actions: spawn CMD, spawn-terminal, close, fullscreen, quit, overview,
 #   snap left|right|up|down, workspace DIR, move-to-workspace DIR,
 #   switcher-next, switcher-prev.
+# Also available, with no default bind:
+#   workspace N (the Nth workspace of the current row, e.g. "Super+1" = "workspace 1"),
+#   move-workspace left|right (move the current workspace along its row),
+#   move-row up|down (move the current row above or below its neighbour).
 #
 # Built in, not configurable: Ctrl+Alt+F1..F12 switch VTs; inside the overview and
 # the window switcher, the arrows, Enter and Esc navigate. The window switcher stays

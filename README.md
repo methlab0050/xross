@@ -88,12 +88,57 @@ Every option is in the default config, with its default value and what it does. 
 file is built into xross ([`resources/default-config.toml`](resources/default-config.toml)),
 and xross keeps a read-only copy at `~/.local/state/xross/default-config.toml`,
 rewritten whenever the defaults change. The options cover output scale, XWayland
-scaling, gaps, animations, the overview, touchpad, appearance (corner radius, shadows,
-font, icon theme), startup commands, the terminal command and keybinds.
+scaling, gaps, animations, the overview (size, tile corners and spacing, launcher),
+touchpad, appearance (corner radius, shadows, font, icon theme, the workspace minimap),
+startup commands, the terminal command and keybinds.
 
 Logs go to `~/.local/state/xross/xross.log` (the previous run's log is kept as
 `xross.log.old`). Problems in the config file are logged there, and the last good
 config stays in use.
+
+SIGTERM, SIGINT and SIGHUP make xross exit the same way as the quit bind, removing its
+sockets and lock files.
+
+## Bars and widgets
+
+`xross events` prints workspace changes as JSON, one object per line, until xross
+exits. Bars and widgets can follow it to draw their own workspace indicator; set
+`appearance.workspace_osd = false` to hide the built-in minimap. Programs started by
+xross can also connect to the socket at `$XROSS_EVENTS_SOCKET` directly.
+
+- `{"event":"workspaces", ...}` has the whole layout. It's sent first, then whenever it
+  changes: rows top to bottom, each with its workspaces left to right (`id`, `windows`,
+  `current`), the workspace the row remembers (`active`), and each workspace's column
+  relative to that (`x`, which is how the overview lines rows up).
+- `{"event":"workspace-osd"}` marks when the built-in minimap would appear: after a
+  switch, a refused move, or a reorder.
+
+To act on workspaces, use `xross msg` (e.g. `xross msg workspace 2`). In quickshell:
+
+```qml
+import Quickshell
+import Quickshell.Io
+
+Scope {
+    property var workspaces: null
+
+    Process {
+        running: true
+        command: ["xross", "events"]
+        stdout: SplitParser {
+            onRead: line => {
+                const ev = JSON.parse(line)
+                if (ev.event === "workspaces")
+                    workspaces = ev
+                else if (ev.event === "workspace-osd")
+                    console.log("show the indicator") // e.g. open a popup for a moment
+            }
+        }
+    }
+}
+```
+
+The full format is described in [`src/events.rs`](src/events.rs).
 
 ## Installing on NixOS (flake)
 
