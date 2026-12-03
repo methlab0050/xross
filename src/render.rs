@@ -337,9 +337,12 @@ impl XrossState {
                     None => continue,
                 },
             };
-            let Some(mut rect) = self.rendered_rect(window, now) else {
+            let Some(real) = self.rendered_rect(window, now) else {
                 continue;
             };
+            // In the overview, windows splay apart (shrinking, so title bars scale by `k`).
+            let (mut rect, k) = if in_overview { self.overview_window_rect(window, real, now) } else { (real, 1.0) };
+            let s_win = s * k;
             let mut alpha = 1.0f32;
             if let Some(op) = open_progress(window, now) {
                 alpha = op.clamp(0.0, 1.0) as f32;
@@ -351,7 +354,7 @@ impl XrossState {
             // Into the tile: output-local, scaled.
             let target =
                 Rectangle::new(tile.loc + (rect.loc - output_geo.loc.to_f64()).upscale(s), rect.size.upscale(s));
-            let title = ssd::TITLE_HEIGHT as f64 * s;
+            let title = ssd::TITLE_HEIGHT as f64 * s_win;
             let with_title =
                 Rectangle::new(target.loc - Point::from((0.0, title)), target.size + Size::from((0.0, title)));
             if !full.overlaps(with_title) {
@@ -366,7 +369,18 @@ impl XrossState {
                 rounded: false,           // decided in push_window
                 tile_corners: (0.0, 0.0), // likewise
             };
-            self.push_window(renderer, &mut elements, window, target, s, crop, tile_radius, alpha, Some(style), scale);
+            self.push_window(
+                renderer,
+                &mut elements,
+                window,
+                target,
+                s_win,
+                crop,
+                tile_radius,
+                alpha,
+                Some(style),
+                scale,
+            );
         }
 
         if in_overview {

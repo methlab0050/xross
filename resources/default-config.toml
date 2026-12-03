@@ -55,6 +55,10 @@ scale = 0.25
 corner_radius = 12.0
 # Space between the workspace tiles (logical px).
 gap = 24.0
+# Windows are spread out inside each tile so all of them show. Space kept around them
+# and between them (logical px at full size; they shrink with the tile).
+window_margin = 50.0
+window_gap = 48.0
 # Start typing in the overview to search: it closes, this launcher (run through
 # `sh -c`) appears, and what you typed is passed on to it. Any launcher that takes the
 # keyboard when it opens works. Layer-shell launchers (fuzzel, sherlock, wofi, ...)

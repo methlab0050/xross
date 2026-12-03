@@ -18,15 +18,18 @@ alt-tab with live thumbnails, and spring animations that follow your fingers on 
   new workspace, but only from a workspace with windows. Workspaces that empty out are
   skipped and removed the next time you move, and the rest close up.
 - **Overview:** shows every workspace with windows, each row centred on the workspace it
-  remembers. Click or press Enter to go to one, use the arrow keys or scroll to move
-  around (a scroll sticks to horizontal or vertical and snaps onto a workspace), and
-  drag windows between workspaces or onto a new slot at the end of a row. Start typing
-  to search with your launcher (`overview.launcher`, e.g. fuzzel): it's started in the
-  background when the overview opens, so it appears instantly with what you typed.
+  remembers, and each workspace's windows spread apart so you can see them all. Click
+  or press Enter to go to one, use the arrow keys or scroll to move around (a scroll
+  sticks to horizontal or vertical and snaps onto a workspace), and drag windows
+  between workspaces or onto a new slot at the end of a row; hold a dragged window at
+  the screen edge to scroll that way. Start typing to search with your launcher
+  (`overview.launcher`, e.g. fuzzel): it's started in the background when the overview
+  opens, so it appears instantly with what you typed.
 - **Alt-tab:** a quick tap flips between the last two windows. Hold to see tiles, then
   pick with Tab/Shift+Tab, the arrow keys or the mouse; release the modifier to switch.
 - **Touchpad gestures:** 3-finger swipe switches workspaces, 4-finger swipe up/down
-  opens and closes the overview, and 2 or 3 fingers pan around the overview.
+  opens and closes the overview, and 2 or 3 fingers pan around the overview. Pinches
+  (zooming in browsers, image viewers, maps) and other gestures go to the app.
 - **Looks:** server-side title bars (only for apps that want them), rounded corners,
   soft shadows, and open/close animations.
 - **Daily-driver protocols:** layer-shell (bars, launchers, wallpapers), session lock

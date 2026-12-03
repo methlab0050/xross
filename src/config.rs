@@ -209,11 +209,15 @@ pub struct Overview {
     pub corner_radius: f64,
     /// Space between workspace tiles in the overview (logical px).
     pub gap: f64,
+    /// Space kept around the windows spread out inside each tile, and between them
+    /// (logical px at full size; they shrink with the tile).
+    pub window_margin: f64,
+    pub window_gap: f64,
 }
 
 impl Default for Overview {
     fn default() -> Self {
-        Self { scale: 0.25, launcher: None, corner_radius: 12.0, gap: 24.0 }
+        Self { scale: 0.25, launcher: None, corner_radius: 12.0, gap: 24.0, window_margin: 50.0, window_gap: 48.0 }
     }
 }
 
@@ -304,6 +308,11 @@ impl Config {
         }
         if !(0.0..=256.0).contains(&self.overview.gap) {
             out.push(format!("overview.gap: {} is outside 0..256", self.overview.gap));
+        }
+        for (name, v) in [("window_margin", self.overview.window_margin), ("window_gap", self.overview.window_gap)] {
+            if !(0.0..=500.0).contains(&v) {
+                out.push(format!("overview.{name}: {v} is outside 0..500"));
+            }
         }
         if self.gestures.swipe_px_per_workspace <= 0.0 {
             out.push("gestures.swipe_px_per_workspace must be positive".into());

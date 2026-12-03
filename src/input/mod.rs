@@ -11,7 +11,11 @@ use smithay::{
     },
     input::{
         keyboard::FilterResult,
-        pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
+        pointer::{
+            AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
+            GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent, GrabStartData,
+            MotionEvent,
+        },
     },
     utils::{Logical, Point, SERIAL_COUNTER, Serial},
     wayland::shell::wlr_layer::KeyboardInteractivity,
@@ -31,6 +35,9 @@ pub enum SwipeKind {
     Overview,
     /// 3 fingers in the open overview: panning, like 2.
     OverviewPan,
+    /// Not ours: forwarded to the app under the pointer.
+    Forward,
+    /// Not ours and not forwarded (while locked).
     Other,
 }
 
@@ -141,7 +148,7 @@ impl XrossState {
                 self.on_pointer_button(event.button_code(), event.state(), Event::time(&event));
             }
             InputEvent::PointerAxis { event, .. } => self.on_pointer_axis::<I>(event),
-            InputEvent::GestureSwipeBegin { event } => self.on_swipe_begin(event.fingers()),
+            InputEvent::GestureSwipeBegin { event } => self.on_swipe_begin(event.fingers(), Event::time(&event)),
             InputEvent::GestureSwipeUpdate { event } => {
                 use smithay::backend::input::GestureSwipeUpdateEvent;
                 let (dx, dy) = (event.delta_x(), event.delta_y());
@@ -151,6 +158,14 @@ impl XrossState {
                     // Fingers move the content: pan the opposite way.
                     // Ends with the gesture, so no idle timeout.
                     Some(SwipeKind::OverviewPan) => self.overview_pan(-dx, -dy, None),
+                    Some(SwipeKind::Forward) => {
+                        let pointer = self.seat.get_pointer().unwrap();
+                        let delta = (dx, dy).into();
+                        pointer.gesture_swipe_update(
+                            self,
+                            &smithay::input::pointer::GestureSwipeUpdateEvent { time: Event::time(&event), delta },
+                        );
+                    }
                     _ => {}
                 }
             }
@@ -158,8 +173,69 @@ impl XrossState {
                 Some(SwipeKind::Workspace) => self.gesture_end(event.cancelled()),
                 Some(SwipeKind::Overview) => self.overview_gesture_end(event.cancelled()),
                 Some(SwipeKind::OverviewPan) => self.overview_pan_end(),
+                Some(SwipeKind::Forward) => {
+                    let pointer = self.seat.get_pointer().unwrap();
+                    let end = GestureSwipeEndEvent {
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: Event::time(&event),
+                        cancelled: event.cancelled(),
+                    };
+                    pointer.gesture_swipe_end(self, &end);
+                }
                 _ => {}
             },
+            // Pinch (zoom/rotate) and hold aren't used by xross: they're the app's.
+            InputEvent::GesturePinchBegin { event } if !self.is_locked() => {
+                use smithay::backend::input::GestureBeginEvent;
+                let pointer = self.seat.get_pointer().unwrap();
+                let begin = GesturePinchBeginEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: Event::time(&event),
+                    fingers: event.fingers(),
+                };
+                pointer.gesture_pinch_begin(self, &begin);
+            }
+            InputEvent::GesturePinchUpdate { event } if !self.is_locked() => {
+                use smithay::backend::input::GesturePinchUpdateEvent as _;
+                let pointer = self.seat.get_pointer().unwrap();
+                let update = GesturePinchUpdateEvent {
+                    time: Event::time(&event),
+                    delta: (event.delta_x(), event.delta_y()).into(),
+                    scale: event.scale(),
+                    rotation: event.rotation(),
+                };
+                pointer.gesture_pinch_update(self, &update);
+            }
+            InputEvent::GesturePinchEnd { event } if !self.is_locked() => {
+                use smithay::backend::input::GestureEndEvent;
+                let pointer = self.seat.get_pointer().unwrap();
+                let end = GesturePinchEndEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: Event::time(&event),
+                    cancelled: event.cancelled(),
+                };
+                pointer.gesture_pinch_end(self, &end);
+            }
+            InputEvent::GestureHoldBegin { event } if !self.is_locked() => {
+                use smithay::backend::input::GestureBeginEvent;
+                let pointer = self.seat.get_pointer().unwrap();
+                let begin = GestureHoldBeginEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: Event::time(&event),
+                    fingers: event.fingers(),
+                };
+                pointer.gesture_hold_begin(self, &begin);
+            }
+            InputEvent::GestureHoldEnd { event } if !self.is_locked() => {
+                use smithay::backend::input::GestureEndEvent;
+                let pointer = self.seat.get_pointer().unwrap();
+                let end = GestureHoldEndEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: Event::time(&event),
+                    cancelled: event.cancelled(),
+                };
+                pointer.gesture_hold_end(self, &end);
+            }
             _ => {}
         }
     }
@@ -462,7 +538,7 @@ impl XrossState {
         }
     }
 
-    fn on_swipe_begin(&mut self, fingers: u32) {
+    fn on_swipe_begin(&mut self, fingers: u32, time: InputTime) {
         if self.is_locked() {
             self.active_swipe = Some(SwipeKind::Other);
             return;
@@ -479,10 +555,12 @@ impl XrossState {
                 self.overview_gesture_begin(false);
                 SwipeKind::Overview
             }
-            // Others aren't forwarded to clients yet.
+            // Anything else is the app's.
             _ => {
-                tracing::debug!(fingers, "unhandled swipe");
-                SwipeKind::Other
+                let pointer = self.seat.get_pointer().unwrap();
+                let event = GestureSwipeBeginEvent { serial: SERIAL_COUNTER.next_serial(), time, fingers };
+                pointer.gesture_swipe_begin(self, &event);
+                SwipeKind::Forward
             }
         };
         self.active_swipe = Some(kind);

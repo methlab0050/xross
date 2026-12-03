@@ -30,7 +30,10 @@ use crate::{
         swipe::{self, Axis, SwipeTracker},
     },
     input::binds::Dir,
-    layout::rows::{Coord, Target},
+    layout::{
+        rows::{Coord, Target},
+        splay,
+    },
     state::XrossState,
 };
 
@@ -43,6 +46,11 @@ fn pan_spring() -> SpringParams {
     let a = &crate::config::current().animations;
     a.params(a.pan, 0.0005)
 }
+/// Dragging a window this close to a screen edge (logical px) scrolls the overview that
+/// way, one workspace after `EDGE_DWELL`, then another every `EDGE_REPEAT`.
+const EDGE_ZONE: f64 = 40.0;
+const EDGE_DWELL: Duration = Duration::from_millis(350);
+const EDGE_REPEAT: Duration = Duration::from_millis(650);
 /// Pointer travel before a press on a window becomes a drag.
 const DRAG_THRESHOLD: f64 = 6.0;
 /// An emulated (scroll-driven) overview swipe ends after this long without events.
@@ -131,6 +139,10 @@ pub struct Overview {
     /// Workspaces sliding to their new places (see [`XrossState::reflow`]), by id:
     /// offsets in display units, animating to 0.
     shifts: HashMap<WsId, (Animation, Animation)>,
+    /// While dragging a window: the screen edge the pointer rests at, and a counter so
+    /// a stale edge timer can tell it's been replaced.
+    edge: Option<Dir>,
+    edge_gen: u64,
 }
 
 /// Per-frame transform parameters.
@@ -202,6 +214,59 @@ impl XrossState {
         let ovc = self.overview_center(now);
         let center = (home.0 + (ovc.0 - home.0) * pc, home.1 + (ovc.1 - home.1) * pc);
         Frame { p, scale, spacing: (out.w * scale + gap, out.h * scale + gap), center, out_size: out }
+    }
+
+    /// Where `window`'s content is drawn in its overview tile, in its workspace's own
+    /// (unscaled, global) coordinates like [`Self::rendered_rect`] (`real` is that rect):
+    /// splayed apart from the others as the overview opens. Also returns how much it
+    /// is shrunk compared to `real`, for scaling its title bar to match.
+    pub fn overview_window_rect(
+        &self,
+        window: &Window,
+        real: Rectangle<f64, Logical>,
+        now: Duration,
+    ) -> (Rectangle<f64, Logical>, f64) {
+        let p = self.overview_progress(now).clamp(0.0, 1.0);
+        let Some(ws) = workspace_of(window).filter(|_| p > 0.0) else { return (real, 1.0) };
+        let Some(target) = self.splayed(ws, now).into_iter().find(|(w, _)| w == window).map(|(_, r)| r) else {
+            return (real, 1.0);
+        };
+        let rect = splay::lerp(real, target, p);
+        (rect, rect.size.w / real.size.w.max(1.0))
+    }
+
+    /// The fully splayed content rects of workspace `ws`'s windows (see [`splay`]):
+    /// laid out by their frames (title bars included), inside the screen with a margin.
+    fn splayed(&self, ws: WsId, now: Duration) -> Vec<(Window, Rectangle<f64, Logical>)> {
+        let title = |w: &Window| if has_ssd(w) { ssd::TITLE_HEIGHT as f64 } else { 0.0 };
+        let windows: Vec<(Window, Rectangle<f64, Logical>)> = self
+            .space
+            .elements()
+            .filter(|w| workspace_of(w) == Some(ws))
+            .filter_map(|w| self.rendered_rect(w, now).map(|r| (w.clone(), r)))
+            .collect();
+        let frames: Vec<_> = windows
+            .iter()
+            .map(|(w, r)| Rectangle::new(r.loc - Point::from((0.0, title(w))), r.size + Size::from((0.0, title(w)))))
+            .collect();
+        let screen = self.output_rect().to_f64();
+        let config = crate::config::current();
+        let margin = config.overview.window_margin.min(screen.size.w.min(screen.size.h) / 4.0);
+        let area = Rectangle::new(
+            screen.loc + Point::from((margin, margin)),
+            screen.size - Size::from((2.0 * margin, 2.0 * margin)),
+        );
+        let placed = splay::splay(&frames, area, config.overview.window_gap);
+        windows
+            .into_iter()
+            .zip(frames.iter().zip(placed))
+            .map(|((w, _), (frame, to))| {
+                // Back from the frame to the content below its (equally shrunk) title bar.
+                let k = to.size.w / frame.size.w.max(1.0);
+                let t = title(&w) * k;
+                (w, Rectangle::new(to.loc + Point::from((0.0, t)), to.size - Size::from((0.0, t))))
+            })
+            .collect()
     }
 
     /// Corner radius of the overview tiles this frame (logical px): `overview.corner_radius`
@@ -362,6 +427,7 @@ impl XrossState {
         self.set_center_target(Self::display_f(self.current_display()));
         self.overview.open = false;
         self.overview.press = None;
+        self.overview.edge = None;
         self.overview.progress = Some(Animation::new(p, 0.0, 0.0, overview_spring(), now));
         self.refresh_pointer_focus();
         tracing::debug!(?target, "overview close");
@@ -450,11 +516,11 @@ impl XrossState {
                 .rev()
                 .filter(|w| workspace_of(w) == Some(id))
                 .find(|w| {
-                    self.rendered_rect(w, now).is_some_and(|r| {
-                        let mut r = r;
+                    self.rendered_rect(w, now).is_some_and(|real| {
+                        let (mut r, k) = self.overview_window_rect(w, real, now);
                         if has_ssd(w) {
-                            r.loc.y -= ssd::TITLE_HEIGHT as f64;
-                            r.size.h += ssd::TITLE_HEIGHT as f64;
+                            r.loc.y -= ssd::TITLE_HEIGHT as f64 * k;
+                            r.size.h += ssd::TITLE_HEIGHT as f64 * k;
                         }
                         r.contains(inner)
                     })
@@ -481,7 +547,8 @@ impl XrossState {
                 Some((w, view)) => {
                     let local = pos - self.output_rect().loc.to_f64();
                     let inner = (local - view.rect.loc).downscale(view.scale) + self.output_rect().loc.to_f64();
-                    self.rendered_rect(w, now).map_or(Point::default(), |r| inner - r.loc)
+                    self.rendered_rect(w, now)
+                        .map_or(Point::default(), |real| inner - self.overview_window_rect(w, real, now).0.loc)
                 }
                 None => Point::default(),
             };
@@ -492,6 +559,7 @@ impl XrossState {
         // Hit-test first: drop slots only exist while the press (a drag) is ongoing.
         let target = self.overview_hit(pos).map(|h| h.spot);
         let Some(press) = self.overview.press.take() else { return };
+        self.overview.edge = None;
         if press.dragging {
             if let (Some(window), Some(to)) = (press.window, target) {
                 self.drop_window(&window, to);
@@ -516,6 +584,54 @@ impl XrossState {
             let d = pos - press.pos;
             press.dragging = d.x.hypot(d.y) > DRAG_THRESHOLD;
         }
+        let dragging = self.overview.press.as_ref().is_some_and(|p| p.dragging);
+        let edge = if dragging { self.edge_at(pos) } else { None };
+        if edge != self.overview.edge {
+            self.overview.edge = edge;
+            self.overview.edge_gen += 1;
+            if let Some(dir) = edge {
+                self.arm_edge_scroll(dir);
+            }
+        }
+    }
+
+    /// The screen edge `pos` is next to, if any (left and right win over top and bottom).
+    fn edge_at(&self, pos: Point<f64, Logical>) -> Option<Dir> {
+        let screen = self.output_rect().to_f64();
+        let p = pos - screen.loc;
+        if p.x < EDGE_ZONE {
+            Some(Dir::Left)
+        } else if p.x > screen.size.w - EDGE_ZONE {
+            Some(Dir::Right)
+        } else if p.y < EDGE_ZONE {
+            Some(Dir::Up)
+        } else if p.y > screen.size.h - EDGE_ZONE {
+            Some(Dir::Down)
+        } else {
+            None
+        }
+    }
+
+    /// Scroll one workspace towards `dir` after a moment, and keep going while the
+    /// dragged window stays at that edge.
+    fn arm_edge_scroll(&mut self, dir: Dir) {
+        let generation = self.overview.edge_gen;
+        let res = self.loop_handle.insert_source(Timer::from_duration(EDGE_DWELL), move |_, _, state| {
+            let ov = &state.overview;
+            let still =
+                ov.edge == Some(dir) && ov.edge_gen == generation && ov.press.as_ref().is_some_and(|p| p.dragging);
+            if !still || !state.overview.open {
+                return TimeoutAction::Drop;
+            }
+            if let Some(to) = state.overview_neighbour(dir) {
+                tracing::debug!(?dir, "overview edge scroll");
+                state.select(to);
+            }
+            TimeoutAction::ToDuration(EDGE_REPEAT)
+        });
+        if let Err(err) = res {
+            tracing::warn!(%err, "failed to arm the overview edge scroll");
+        }
     }
 
     /// The window being dragged and where its content goes (output-local), if any.
@@ -523,10 +639,11 @@ impl XrossState {
         let press = self.overview.press.as_ref().filter(|p| p.dragging)?;
         let window = press.window.clone()?;
         let f = self.frame(now);
-        let rendered = self.rendered_rect(&window, now)?;
+        let real = self.rendered_rect(&window, now)?;
+        let (rect, k) = self.overview_window_rect(&window, real, now);
         let pointer = self.seat.get_pointer()?.current_location() - self.output_rect().loc.to_f64();
         let loc = pointer - press.grab.upscale(f.scale);
-        Some((window, Rectangle::new(loc, rendered.size.upscale(f.scale)), f.scale))
+        Some((window, Rectangle::new(loc, rect.size.upscale(f.scale)), f.scale * k))
     }
 
     pub fn is_dragged(&self, window: &Window) -> bool {

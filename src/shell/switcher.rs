@@ -123,12 +123,19 @@ impl XrossState {
             self.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
         }
         self.switcher_ui.borrow_mut().titles.clear();
+        // While the tiles were up, apps had no pointer focus (hovering picks a tile), and
+        // the stacking just changed: give it to whatever is under the pointer now, so
+        // scrolling works without moving or clicking first.
+        self.refresh_pointer_focus();
     }
 
     pub fn switcher_cancel(&mut self) {
-        self.switcher = None;
+        let was_open = self.switcher.take().is_some();
         self.switcher_hold = None;
         self.switcher_ui.borrow_mut().titles.clear();
+        if was_open {
+            self.refresh_pointer_focus();
+        }
     }
 
     fn switcher_layout(&self) -> Option<Layout> {

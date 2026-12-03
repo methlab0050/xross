@@ -2,4 +2,5 @@
 
 pub mod rows;
 pub mod snap;
+pub mod splay;
 pub mod switcher;

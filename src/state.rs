@@ -188,6 +188,8 @@ impl XrossState {
         let wlr_data_control_state = WlrDataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), |_| true);
         let ext_data_control_state = ExtDataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), |_| true);
         let xwayland_shell_state = XWaylandShellState::new::<Self>(&dh);
+        // Touchpad gestures xross doesn't use itself (pinch, hold, other swipes) go to apps.
+        smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
         use smithay::wayland::{
             cursor_shape::CursorShapeManagerState,
             fractional_scale::FractionalScaleManagerState,
