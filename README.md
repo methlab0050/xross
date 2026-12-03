@@ -37,6 +37,8 @@ alt-tab with live thumbnails, and spring animations that follow your fingers on 
   scaling, cursor shape, presentation time, and dmabuf.
 - **XWayland**, with an option to show X11 apps at native resolution so they stay sharp
   under fractional scaling.
+- **Multiple monitors:** for now, extra monitors mirror the main one (the built-in
+  panel if there is one), scaled to fit with black bars where the shapes differ.
 
 ## Keybinds
 

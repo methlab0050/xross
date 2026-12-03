@@ -1,7 +1,10 @@
 //! Standalone backend: DRM/KMS + GBM + EGL for output, libinput for input, libseat for
 //! session/VT management. Run from a TTY.
 //!
-//! Scope for now: the primary GPU only, and one output (the first connected connector).
+//! Scope for now: the primary GPU only. One monitor is the *primary* (the built-in
+//! panel if there is one, else the first connected): it's the only output apps and the
+//! desktop see. Every other monitor mirrors it: the primary's frames are also rendered
+//! into a texture, which each mirror shows scaled to fit, letterboxed in black.
 
 use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
@@ -22,7 +25,12 @@ use smithay::{
         egl::{EGLContext, EGLDisplay},
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{ImportDma, ImportMemWl, gles::GlesRenderer},
+        renderer::{
+            Bind, ImportDma, ImportMemWl, Offscreen, Renderer,
+            damage::OutputDamageTracker,
+            element::{Id, Kind, texture::TextureRenderElement},
+            gles::{GlesRenderer, GlesTexture},
+        },
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, primary_gpu},
     },
@@ -37,7 +45,7 @@ use smithay::{
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
     },
-    utils::DeviceFd,
+    utils::{DeviceFd, Logical, Physical, Point, Rectangle, Size, Transform},
     wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
 };
 use smithay_drm_extras::{
@@ -73,8 +81,37 @@ struct Gpu {
     node: DrmNode,
     manager: GbmDrmOutputManager,
     scanner: DrmScanner,
+    /// The primary monitor.
     surface: Option<OutputSurface>,
+    /// Every other monitor, showing a copy of the primary.
+    mirrors: Vec<Mirror>,
+    /// The primary's picture, kept up to date while there are mirrors.
+    mirror_frame: Option<MirrorFrame>,
     _token: RegistrationToken,
+}
+
+/// A monitor that shows a copy of the primary. Apps don't see it: it has no wl_output
+/// and isn't part of the desktop.
+struct Mirror {
+    crtc: crtc::Handle,
+    name: String,
+    /// Never advertised, but kept alive: the DRM output only holds a weak reference to
+    /// it, and renders nothing (`OutputNoMode`) once it's gone.
+    _output: Output,
+    drm_output: GbmDrmOutput,
+    /// Its mode, in pixels.
+    size: Size<i32, Physical>,
+    frame_pending: bool,
+    /// The primary's picture changed since this mirror last showed it.
+    dirty: bool,
+}
+
+/// The primary's picture as a texture, re-rendered (only where it changed) whenever
+/// the primary renders.
+struct MirrorFrame {
+    texture: GlesTexture,
+    tracker: OutputDamageTracker,
+    size: Size<i32, Physical>,
 }
 
 struct OutputSurface {
@@ -169,6 +206,12 @@ pub fn init_udev(
                 if let Some(surface) = gpu.surface.as_mut() {
                     surface.frame_pending = false;
                 }
+                for m in &mut gpu.mirrors {
+                    m.frame_pending = false;
+                    m.dirty = true;
+                }
+                // Another DRM master may have drawn over it: start the copy afresh.
+                gpu.mirror_frame = None;
             }
             schedule_render(state, Duration::ZERO);
         }
@@ -251,7 +294,7 @@ fn device_added(
     let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
 
     let token = state.loop_handle.insert_source(notifier, |event, metadata, state| match event {
-        DrmEvent::VBlank(_crtc) => on_vblank(state, metadata),
+        DrmEvent::VBlank(crtc) => on_vblank(state, crtc, metadata),
         DrmEvent::Error(err) => tracing::error!(?err, "DRM error"),
     })?;
 
@@ -263,14 +306,32 @@ fn device_added(
     {
         let mut u = udev.borrow_mut();
         u.renderer = Some(renderer);
-        u.gpu = Some(Gpu { node, manager, scanner: DrmScanner::new(), surface: None, _token: token });
+        u.gpu = Some(Gpu {
+            node,
+            manager,
+            scanner: DrmScanner::new(),
+            surface: None,
+            mirrors: Vec::new(),
+            mirror_frame: None,
+            _token: token,
+        });
     }
     scan_connectors(state, udev);
     Ok(())
 }
 
+/// Built-in panels make the best primary: they're there whenever the machine is.
+fn is_internal(connector: &connector::Info) -> bool {
+    use smithay::reexports::drm::control::connector::Interface;
+    matches!(connector.interface(), Interface::EmbeddedDisplayPort | Interface::LVDS | Interface::DSI)
+}
+
+fn connector_name(connector: &connector::Info) -> String {
+    format!("{}-{}", connector.interface().as_str(), connector.interface_id())
+}
+
 fn scan_connectors(state: &mut XrossState, udev: &SharedUdev) {
-    let events = {
+    let mut events = {
         let mut u = udev.borrow_mut();
         let Some(gpu) = u.gpu.as_mut() else { return };
         match gpu.scanner.scan_connectors(gpu.manager.device()) {
@@ -281,6 +342,12 @@ fn scan_connectors(state: &mut XrossState, udev: &SharedUdev) {
             }
         }
     };
+    // Disconnections first, then built-in panels, so a panel becomes the primary.
+    events.sort_by_key(|e| match e {
+        DrmScanEvent::Disconnected { .. } => 0,
+        DrmScanEvent::Connected { connector, .. } if is_internal(connector) => 1,
+        _ => 2,
+    });
 
     for event in events {
         match event {
@@ -288,18 +355,25 @@ fn scan_connectors(state: &mut XrossState, udev: &SharedUdev) {
                 connector_connected(state, udev, connector, crtc)
             }
             DrmScanEvent::Disconnected { crtc: Some(crtc), .. } => {
-                let surface = {
+                let (primary, mirror) = {
                     let mut u = udev.borrow_mut();
                     let gpu = u.gpu.as_mut().unwrap();
-                    if gpu.surface.as_ref().is_some_and(|s| s.crtc == crtc) { gpu.surface.take() } else { None }
+                    let primary =
+                        if gpu.surface.as_ref().is_some_and(|s| s.crtc == crtc) { gpu.surface.take() } else { None };
+                    let mirror = gpu.mirrors.iter().position(|m| m.crtc == crtc).map(|i| gpu.mirrors.remove(i));
+                    (primary, mirror)
                 };
-                if let Some(surface) = surface {
+                if let Some(m) = mirror {
+                    tracing::info!(name = m.name, "mirrored output disconnected");
+                }
+                if let Some(surface) = primary {
                     remove_output(state, surface);
-                    // Bring up another connected display, if any.
-                    let remaining: Vec<_> = {
+                    // Promote another connected monitor (a built-in panel first).
+                    let mut remaining: Vec<_> = {
                         let u = udev.borrow();
                         u.gpu.as_ref().unwrap().scanner.crtcs().map(|(c, h)| (c.clone(), h)).collect()
                     };
+                    remaining.sort_by_key(|(c, _)| !is_internal(c));
                     if let Some((connector, crtc)) = remaining.into_iter().next() {
                         connector_connected(state, udev, connector, crtc);
                     }
@@ -311,48 +385,58 @@ fn scan_connectors(state: &mut XrossState, udev: &SharedUdev) {
 }
 
 fn connector_connected(state: &mut XrossState, udev: &SharedUdev, connector: connector::Info, crtc: crtc::Handle) {
-    if setup_output(state, udev, connector, crtc) {
+    let primary_missing = udev.borrow().gpu.as_ref().is_some_and(|g| g.surface.is_none());
+    let ok = if primary_missing {
+        // It may be mirroring right now; it can't be both.
+        if let Some(gpu) = udev.borrow_mut().gpu.as_mut() {
+            gpu.mirrors.retain(|m| m.crtc != crtc);
+        }
+        setup_output(state, udev, connector, crtc)
+    } else {
+        setup_mirror(udev, connector, crtc)
+    };
+    if ok {
         schedule_render(state, Duration::ZERO);
     }
 }
 
-/// Returns true if an output was created.
-fn setup_output(state: &mut XrossState, udev: &SharedUdev, connector: connector::Info, crtc: crtc::Handle) -> bool {
-    let name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
-    let mut guard = udev.borrow_mut();
-    let u = &mut *guard;
-    let (Some(gpu), Some(renderer)) = (u.gpu.as_mut(), u.renderer.as_mut()) else {
-        return false;
-    };
-    if gpu.surface.is_some() {
-        tracing::info!(%name, "ignoring additional output (single-output for now)");
-        return false;
-    }
-
-    let Some(drm_mode) = connector
+/// The connector's preferred mode (or its first).
+fn pick_mode(connector: &connector::Info) -> Option<smithay::reexports::drm::control::Mode> {
+    connector
         .modes()
         .iter()
         .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
         .or_else(|| connector.modes().first())
         .copied()
-    else {
+}
+
+fn physical_properties(gpu: &Gpu, connector: &connector::Info) -> PhysicalProperties {
+    let info = display_info::for_connector(gpu.manager.device(), connector.handle());
+    let (w, h) = connector.size().unwrap_or((0, 0));
+    PhysicalProperties {
+        size: (w as i32, h as i32).into(),
+        subpixel: connector.subpixel().into(),
+        make: info.as_ref().and_then(|i| i.make()).unwrap_or_else(|| "Unknown".into()),
+        model: info.as_ref().and_then(|i| i.model()).unwrap_or_else(|| "Unknown".into()),
+        serial_number: info.as_ref().and_then(|i| i.serial()).unwrap_or_else(|| "Unknown".into()),
+    }
+}
+
+/// Set up the primary monitor. Returns true if it was created.
+fn setup_output(state: &mut XrossState, udev: &SharedUdev, connector: connector::Info, crtc: crtc::Handle) -> bool {
+    let name = connector_name(&connector);
+    let mut guard = udev.borrow_mut();
+    let u = &mut *guard;
+    let (Some(gpu), Some(renderer)) = (u.gpu.as_mut(), u.renderer.as_mut()) else {
+        return false;
+    };
+    let Some(drm_mode) = pick_mode(&connector) else {
         tracing::warn!(%name, "connector has no modes");
         return false;
     };
     let wl_mode = WlMode::from(drm_mode);
 
-    let info = display_info::for_connector(gpu.manager.device(), connector.handle());
-    let (w, h) = connector.size().unwrap_or((0, 0));
-    let output = Output::new(
-        name.clone(),
-        PhysicalProperties {
-            size: (w as i32, h as i32).into(),
-            subpixel: connector.subpixel().into(),
-            make: info.as_ref().and_then(|i| i.make()).unwrap_or_else(|| "Unknown".into()),
-            model: info.as_ref().and_then(|i| i.model()).unwrap_or_else(|| "Unknown".into()),
-            serial_number: info.as_ref().and_then(|i| i.serial()).unwrap_or_else(|| "Unknown".into()),
-        },
-    );
+    let output = Output::new(name.clone(), physical_properties(gpu, &connector));
     let global = output.create_global::<XrossState>(&state.display_handle);
     output.set_preferred(wl_mode);
     // Scale from --scale / the config (see `XrossState::output_scale`).
@@ -381,10 +465,64 @@ fn setup_output(state: &mut XrossState, udev: &SharedUdev, connector: connector:
         }
     };
 
-    tracing::info!(%name, mode = ?wl_mode, "output connected");
+    tracing::info!(%name, mode = ?wl_mode, "output connected (primary)");
     state.space.map_output(&output, (0, 0));
     smithay::desktop::layer_map_for_output(&output).arrange();
     gpu.surface = Some(OutputSurface { crtc, output, global, drm_output, frame_pending: false });
+    // A new primary picture for any mirrors.
+    gpu.mirror_frame = None;
+    true
+}
+
+/// Set up a monitor that mirrors the primary. Returns true if it was created.
+fn setup_mirror(udev: &SharedUdev, connector: connector::Info, crtc: crtc::Handle) -> bool {
+    let name = connector_name(&connector);
+    let mut guard = udev.borrow_mut();
+    let u = &mut *guard;
+    let (Some(gpu), Some(renderer)) = (u.gpu.as_mut(), u.renderer.as_mut()) else {
+        return false;
+    };
+    if gpu.mirrors.iter().any(|m| m.crtc == crtc) {
+        return false;
+    }
+    let Some(drm_mode) = pick_mode(&connector) else {
+        tracing::warn!(%name, "connector has no modes");
+        return false;
+    };
+    let wl_mode = WlMode::from(drm_mode);
+    // DrmOutput wants an Output to render for; this one is never advertised to apps.
+    let output = Output::new(name.clone(), physical_properties(gpu, &connector));
+    output.change_current_state(Some(wl_mode), None, Some(OutputScale::Integer(1)), Some((0, 0).into()));
+
+    let planes = gpu.manager.device().planes(&crtc).ok();
+    let drm_output = match gpu.manager.lock().initialize_output::<_, TextureRenderElement<GlesTexture>>(
+        crtc,
+        drm_mode,
+        &[connector.handle()],
+        &output,
+        planes,
+        renderer,
+        &DrmOutputRenderElements::default(),
+    ) {
+        Ok(o) => o,
+        Err(err) => {
+            tracing::error!(%name, ?err, "failed to initialize mirrored output");
+            return false;
+        }
+    };
+    let primary = gpu.surface.as_ref().map(|s| s.output.name());
+    tracing::info!(%name, mode = ?wl_mode, ?primary, "output connected (mirroring the primary)");
+    gpu.mirrors.push(Mirror {
+        crtc,
+        name,
+        _output: output,
+        drm_output,
+        size: wl_mode.size,
+        frame_pending: false,
+        dirty: true,
+    });
+    // Re-render the whole primary picture for it.
+    gpu.mirror_frame = None;
     true
 }
 
@@ -415,13 +553,34 @@ fn schedule_render(state: &XrossState, delay: Duration) {
     });
 }
 
-fn on_vblank(state: &mut XrossState, metadata: &mut Option<smithay::backend::drm::DrmEventMetadata>) {
+fn on_vblank(
+    state: &mut XrossState,
+    crtc: crtc::Handle,
+    metadata: &mut Option<smithay::backend::drm::DrmEventMetadata>,
+) {
     let Some(udev) = state.udev.clone() else {
         return;
     };
+    // A mirror: show the latest picture if it missed one while busy.
+    {
+        let mut guard = udev.borrow_mut();
+        let u = &mut *guard;
+        if let (Some(gpu), Some(renderer)) = (u.gpu.as_mut(), u.renderer.as_mut())
+            && let Some(i) = gpu.mirrors.iter().position(|m| m.crtc == crtc)
+        {
+            if let Err(err) = gpu.mirrors[i].drm_output.frame_submitted() {
+                tracing::warn!(?err, "frame_submitted failed (mirror)");
+            }
+            gpu.mirrors[i].frame_pending = false;
+            if let Some(frame) = gpu.mirror_frame.as_ref() {
+                render_mirror(renderer, &mut gpu.mirrors[i], frame);
+            }
+            return;
+        }
+    }
     let refresh = {
         let mut u = udev.borrow_mut();
-        let Some(surface) = u.gpu.as_mut().and_then(|g| g.surface.as_mut()) else {
+        let Some(surface) = u.gpu.as_mut().and_then(|g| g.surface.as_mut()).filter(|s| s.crtc == crtc) else {
             return;
         };
         let refresh = surface.output.current_mode().map(|m| m.refresh).unwrap_or(60_000);
@@ -457,6 +616,80 @@ fn on_vblank(state: &mut XrossState, metadata: &mut Option<smithay::backend::drm
     schedule_render(state, frame.mul_f64(0.6));
 }
 
+/// Bring the primary's picture texture up to date with `elements` (the primary's
+/// frame). Only the parts that changed are re-rendered. Returns whether anything did.
+fn update_mirror_frame(
+    gpu: &mut Gpu,
+    renderer: &mut GlesRenderer,
+    elements: &[crate::render::OutputRenderElement],
+    output: &Output,
+) -> bool {
+    let Some(mode) = output.current_mode() else { return false };
+    let scale = output.current_scale().fractional_scale();
+    if gpu.mirror_frame.as_ref().is_some_and(|f| f.size != mode.size) {
+        gpu.mirror_frame = None;
+    }
+    let fresh = gpu.mirror_frame.is_none();
+    if fresh {
+        let texture: GlesTexture = match renderer.create_buffer(Fourcc::Abgr8888, (mode.size.w, mode.size.h).into()) {
+            Ok(t) => t,
+            Err(err) => {
+                tracing::warn!(?err, "can't create the mirror texture");
+                return false;
+            }
+        };
+        let tracker = OutputDamageTracker::new(mode.size, scale, Transform::Normal);
+        gpu.mirror_frame = Some(MirrorFrame { texture, tracker, size: mode.size });
+    }
+    let frame = gpu.mirror_frame.as_mut().unwrap();
+    let Ok(mut target) = renderer.bind(&mut frame.texture) else { return false };
+    // The texture keeps its contents, so after the first frame only damage is redrawn.
+    let age = if fresh { 0 } else { 1 };
+    match frame.tracker.render_output(renderer, &mut target, age, elements, crate::config::current().background()) {
+        Ok(result) => fresh || result.damage.is_some_and(|d| !d.is_empty()),
+        Err(err) => {
+            tracing::warn!(?err, "mirror render failed");
+            false
+        }
+    }
+}
+
+/// Show the primary's picture on a mirror, scaled to fit and centred, if it changed
+/// and the mirror is free to take a frame.
+fn render_mirror(renderer: &mut GlesRenderer, mirror: &mut Mirror, frame: &MirrorFrame) {
+    if !mirror.dirty || mirror.frame_pending {
+        return;
+    }
+    let (src, dst) = (frame.size.to_f64(), mirror.size.to_f64());
+    let k = (dst.w / src.w).min(dst.h / src.h);
+    let size = Size::<f64, Logical>::from((src.w * k, src.h * k));
+    let loc = Point::<f64, Physical>::from(((dst.w - size.w) / 2.0, (dst.h - size.h) / 2.0));
+    // A new id each time: the texture changed under it, so the mirror redraws it all.
+    let element = TextureRenderElement::from_static_texture(
+        Id::new(),
+        renderer.context_id(),
+        loc,
+        frame.texture.clone(),
+        1,
+        Transform::Normal,
+        None,
+        Some(Rectangle::from_size(Size::from((src.w, src.h)))),
+        Some(size.to_i32_round()),
+        None,
+        Kind::Unspecified,
+    );
+    let black = [0.0, 0.0, 0.0, 1.0];
+    match mirror.drm_output.render_frame(renderer, &[element], black, FrameFlags::DEFAULT) {
+        Ok(r) if !r.is_empty => match mirror.drm_output.queue_frame(None) {
+            Ok(()) => mirror.frame_pending = true,
+            Err(err) => tracing::warn!(?err, name = mirror.name, "failed to queue mirror frame"),
+        },
+        Ok(_) => {}
+        Err(err) => tracing::warn!(?err, name = mirror.name, "mirror render failed"),
+    }
+    mirror.dirty = false;
+}
+
 fn render(state: &mut XrossState) {
     let Some(udev) = state.udev.clone() else {
         return;
@@ -490,6 +723,7 @@ fn render(state: &mut XrossState) {
             other => SwapBuffersError::TemporaryFailure(format!("{other:?}").into()),
         });
 
+    let had_damage = matches!(&result, Ok(true));
     let queued = match result {
         Ok(true) => match surface.drm_output.queue_frame(Some(state.presentation_feedback(&output))) {
             Ok(()) => true,
@@ -515,6 +749,21 @@ fn render(state: &mut XrossState) {
     };
     surface.frame_pending = queued;
     let refresh = output.current_mode().map(|m| m.refresh).unwrap_or(60_000);
+
+    // Mirrors: copy what changed into the primary's picture, then show it on each.
+    if !gpu.mirrors.is_empty() && (had_damage || gpu.mirror_frame.is_none()) {
+        if update_mirror_frame(gpu, renderer, &elements, &output) {
+            for m in &mut gpu.mirrors {
+                m.dirty = true;
+            }
+        }
+        let Gpu { mirrors, mirror_frame, .. } = gpu;
+        if let Some(frame) = mirror_frame.as_ref() {
+            for m in mirrors.iter_mut() {
+                render_mirror(renderer, m, frame);
+            }
+        }
+    }
     drop(elements);
     crate::capture::process(state, renderer, &output);
     drop(guard);

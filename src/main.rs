@@ -135,19 +135,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     tracing::info!(socket = ?state.socket_name, profile = ?state.bind_profile, log = ?log_path, "xross started");
-    // Children (and anything spawned by binds) connect to us, not the host compositor.
-    unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
+    // Children (and anything spawned by binds) connect to us, not the host compositor,
+    // and see xross as their desktop (also when nested, or started from a TTY, where the
+    // inherited values describe something else).
+    unsafe {
+        std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
+        std::env::set_var("XDG_CURRENT_DESKTOP", "xross");
+        std::env::set_var("XDG_SESSION_TYPE", "wayland");
+    }
 
     // As a session, tell systemd and D-Bus where our display is, so portals and
     // D-Bus activated apps connect to us. Not for a run from a TTY next to another
     // session: that would point the shared user manager away from it.
     if args.session {
-        unsafe {
-            std::env::set_var("XDG_SESSION_TYPE", "wayland");
-            if std::env::var_os("XDG_CURRENT_DESKTOP").is_none() {
-                std::env::set_var("XDG_CURRENT_DESKTOP", "xross");
-            }
-        }
         state.pending_startup_commands.insert(
             0,
             "dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP \
