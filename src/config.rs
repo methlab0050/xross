@@ -34,6 +34,7 @@ pub struct Config {
     pub animations: Animations,
     pub overview: Overview,
     pub touchpad: Touchpad,
+    pub mouse: Mouse,
     pub appearance: Appearance,
     /// Keybinds per profile, `"Super+Left" = "snap left"` (see `input::user_binds`).
     /// After [`load`], these are the defaults' entries followed by the user's.
@@ -128,11 +129,14 @@ impl Default for Layout {
 pub struct Gestures {
     /// Finger travel (touchpad units) for one whole workspace; bigger is slower.
     pub swipe_px_per_workspace: f64,
+    /// The same for panning around the open overview (two or three fingers, or
+    /// scrolling): travel to move by one workspace.
+    pub overview_swipe_px_per_workspace: f64,
 }
 
 impl Default for Gestures {
     fn default() -> Self {
-        Self { swipe_px_per_workspace: 500.0 }
+        Self { swipe_px_per_workspace: 500.0, overview_swipe_px_per_workspace: 400.0 }
     }
 }
 
@@ -226,11 +230,26 @@ impl Default for Overview {
 pub struct Touchpad {
     pub tap: bool,
     pub natural_scroll: bool,
+    /// Scales two-finger scrolling in apps (0.5 = half as far).
+    pub scroll_factor: f64,
 }
 
 impl Default for Touchpad {
     fn default() -> Self {
-        Self { tap: true, natural_scroll: true }
+        Self { tap: true, natural_scroll: true, scroll_factor: 1.0 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Mouse {
+    /// Scales wheel (and trackpoint button) scrolling in apps (0.5 = half as far).
+    pub scroll_factor: f64,
+}
+
+impl Default for Mouse {
+    fn default() -> Self {
+        Self { scroll_factor: 1.0 }
     }
 }
 
@@ -316,6 +335,14 @@ impl Config {
         }
         if self.gestures.swipe_px_per_workspace <= 0.0 {
             out.push("gestures.swipe_px_per_workspace must be positive".into());
+        }
+        if self.gestures.overview_swipe_px_per_workspace <= 0.0 {
+            out.push("gestures.overview_swipe_px_per_workspace must be positive".into());
+        }
+        for (name, v) in [("touchpad", self.touchpad.scroll_factor), ("mouse", self.mouse.scroll_factor)] {
+            if !(0.05..=10.0).contains(&v) {
+                out.push(format!("{name}.scroll_factor: {v} is outside 0.05..10"));
+            }
         }
         if let Some(s) = self.output.scale
             && !(0.5..=4.0).contains(&s)

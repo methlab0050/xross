@@ -657,6 +657,17 @@ impl XrossState {
             .unwrap_or_else(|| event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.);
         let horizontal_amount_discrete = event.amount_v120(Axis::Horizontal);
         let vertical_amount_discrete = event.amount_v120(Axis::Vertical);
+        // Scroll speed: `touchpad.scroll_factor` for two-finger scrolling,
+        // `mouse.scroll_factor` for wheels (and trackpoint button scrolling). Wheel steps
+        // (v120) scale too, so apps that count notches slow down as well.
+        let factor = match source {
+            AxisSource::Finger => crate::config::current().touchpad.scroll_factor,
+            _ => crate::config::current().mouse.scroll_factor,
+        };
+        let (horizontal_amount, vertical_amount) = (horizontal_amount * factor, vertical_amount * factor);
+        let scale_v120 = |d: Option<f64>| d.map(|d| d * factor).filter(|d| d.abs() >= 1.0);
+        let (horizontal_amount_discrete, vertical_amount_discrete) =
+            (scale_v120(horizontal_amount_discrete), scale_v120(vertical_amount_discrete));
 
         let mut frame = AxisFrame::new(Event::time(&event)).source(source);
         if horizontal_amount != 0.0 {

@@ -94,6 +94,7 @@ rustPlatform.buildRustPackage {
 
   postInstall = ''
     install -Dm644 resources/xross.desktop $out/share/wayland-sessions/xross.desktop
+    install -Dm644 resources/xross-session.target $out/lib/systemd/user/xross-session.target
     install -Dm644 resources/default-config.toml $out/share/doc/xross/default-config.toml
     # Tools xross runs itself. The terminal (foot by default) and screen locker come
     # from the system.

@@ -673,8 +673,9 @@ impl XrossState {
         self.prune_workspaces();
     }
 
-    /// Pan the map by `dx, dy` screen pixels (two- or three-finger swipes: content follows
-    /// the fingers). A pan sticks to one axis, picked once it has moved [`PAN_LOCK_PX`].
+    /// Pan the map by `dx, dy` of finger travel (touchpad units or scroll pixels; see
+    /// `gestures.overview_swipe_px_per_workspace`). Content follows the fingers. A pan sticks
+    /// to one axis, picked once it has moved [`PAN_LOCK_PX`].
     /// The selection follows the workspace nearest the centre; on release,
     /// [`Self::overview_pan_end`] snaps onto one. With `idle`, it also snaps after that
     /// long without movement (for sources that may never say the fingers lifted).
@@ -702,9 +703,10 @@ impl XrossState {
         };
         let axis = pan.axis;
 
-        let f = self.frame(now);
         let cur = self.overview_center(now);
-        let to = (cur.0 + dx / f.spacing.0, cur.1 + dy / f.spacing.1);
+        // `gestures.overview_swipe_px_per_workspace` of travel moves one workspace.
+        let per = crate::config::current().gestures.overview_swipe_px_per_workspace.max(1.0);
+        let to = (cur.0 + dx / per, cur.1 + dy / per);
         if axis.is_some() {
             self.overview.center_anim = (None, None);
             self.overview.center = to;

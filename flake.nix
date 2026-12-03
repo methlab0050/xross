@@ -45,6 +45,9 @@
             services.displayManager.sessionPackages = [ cfg.package ];
             # `xross msg ...` from a terminal.
             environment.systemPackages = [ cfg.package ];
+            # xross-session.target, which xross starts so graphical-session.target (and
+            # the user services that need it, like xdg-desktop-portal-gnome) come up.
+            systemd.packages = [ cfg.package ];
           };
         };
     };

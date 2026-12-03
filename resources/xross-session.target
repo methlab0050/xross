@@ -1,0 +1,11 @@
+# Started by xross as a login session (`xross --session`), once it has passed its
+# environment (WAYLAND_DISPLAY, DISPLAY, ...) to the systemd user manager, and stopped
+# when it exits. It pulls in graphical-session.target, which can't be started directly,
+# so user services that need a graphical session (xdg-desktop-portal-gnome, bars,
+# notification daemons, ...) can start. Sway, niri and Hyprland ship the same pattern.
+[Unit]
+Description=xross compositor session
+Documentation=man:systemd.special(7)
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target

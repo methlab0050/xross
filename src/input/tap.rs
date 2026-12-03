@@ -25,9 +25,13 @@ impl ModTap {
         self.peak.logo |= mods.logo;
     }
 
-    /// Anything else happened while modifiers were held (a click, a scroll, a gesture).
+    /// Something else happened (a click, a scroll, a gesture, typing). It only spoils a
+    /// tap in progress: with no modifier held, there is none, and marking one anyway
+    /// would swallow the next real tap (the "first Super press does nothing" bug).
     pub fn spoil(&mut self) {
-        self.spoiled = true;
+        if !self.peak.is_empty() {
+            self.spoiled = true;
+        }
     }
 
     /// A key release (`mods` is the state after it). Once everything is released,
@@ -74,6 +78,18 @@ mod tests {
         t.press(true, SHIFT_ALT);
         t.press(false, SHIFT_ALT); // Shift+Alt+Right: a workspace switch
         assert_eq!(t.release(NONE), None);
+    }
+
+    #[test]
+    fn something_with_no_modifier_held_spoils_nothing() {
+        let mut t = ModTap::default();
+        // A swipe, or typing into the overview, with nothing held...
+        t.spoil();
+        t.press(false, NONE);
+        assert_eq!(t.release(NONE), None);
+        // ...doesn't eat the next Super tap.
+        t.press(true, LOGO);
+        assert_eq!(t.release(NONE), Some(LOGO));
     }
 
     #[test]

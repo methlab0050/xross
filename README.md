@@ -93,9 +93,10 @@ Every option is in the default config, with its default value and what it does. 
 file is built into xross ([`resources/default-config.toml`](resources/default-config.toml)),
 and xross keeps a read-only copy at `~/.local/state/xross/default-config.toml`,
 rewritten whenever the defaults change. The options cover output scale, XWayland
-scaling, gaps, animations, the overview (size, tile corners and spacing, launcher),
-touchpad, appearance (corner radius, shadows, font, icon theme, the workspace minimap),
-startup commands, the terminal command and keybinds.
+scaling, gaps, animations, gestures (swipe distances), the overview (size, tile corners
+and spacing, launcher), touchpad and mouse (including scroll speed), appearance (corner
+radius, shadows, font, icon theme, the workspace minimap), startup commands, the
+terminal command and keybinds.
 
 Logs go to `~/.local/state/xross/xross.log` (the previous run's log is kept as
 `xross.log.old`). Problems in the config file are logged there, and the last good
@@ -164,8 +165,11 @@ programs.xross.enable = true;
 ```
 
 This adds an **xross** session to your display manager (in GDM, it's under the gear
-button) and puts `xross` on your PATH. xross is built with your system's nixpkgs, so it
-uses the same Mesa as your graphics driver.
+button) and puts `xross` on your PATH. As a session, xross starts `xross-session.target`,
+which brings up `graphical-session.target`, so user services that need a graphical
+session (xdg-desktop-portal-gnome, bars, notification daemons) start with it and stop
+when you log out. xross is built with your system's nixpkgs, so it uses the same Mesa
+as your graphics driver.
 
 xross needs Xwayland, and the package includes it. You provide the rest from your own
 config:

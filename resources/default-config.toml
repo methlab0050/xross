@@ -37,6 +37,8 @@ snap_combo_ms = 500
 [gestures]
 # Finger travel (touchpad units) for one whole workspace; bigger is slower.
 swipe_px_per_workspace = 500.0
+# The same for panning around the open overview (two or three fingers, or scrolling).
+overview_swipe_px_per_workspace = 400.0
 
 [animations]
 # false: everything snaps into place instantly.
@@ -69,6 +71,12 @@ window_gap = 48.0
 [touchpad]
 tap = true
 natural_scroll = true
+# How far two-finger scrolling moves things in apps: 0.5 is half as far, 2.0 twice.
+scroll_factor = 1.0
+
+[mouse]
+# How far wheel scrolling moves things in apps: 0.5 is half as far, 2.0 twice.
+scroll_factor = 1.0
 
 [appearance]
 # Behind everything, and between workspaces while they slide.

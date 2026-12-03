@@ -150,8 +150,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.session {
         state.pending_startup_commands.insert(
             0,
+            // Then start xross-session.target, which brings up graphical-session.target
+            // and the user services waiting for it (xdg-desktop-portal-gnome, ...).
             "dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP \
-             XDG_SESSION_TYPE XDG_SESSION_DESKTOP XCURSOR_THEME"
+             XDG_SESSION_TYPE XDG_SESSION_DESKTOP XCURSOR_THEME \
+             && systemctl --user start xross-session.target"
                 .into(),
         );
     }
@@ -174,14 +177,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// As a session we told the systemd user manager where our display is; take that back,
-/// so services started after we're gone don't try to connect to a dead socket. Bounded,
+/// As a session we started xross-session.target and told the systemd user manager where
+/// our display is; undo both, so graphical-session services stop and nothing started
+/// after we're gone tries to connect to a dead socket. Bounded,
 /// so a stuck user manager can't hold up the exit.
 fn forget_session_environment() {
-    let child = std::process::Command::new("systemctl")
-        .args(["--user", "unset-environment", "WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"])
-        .stdin(std::process::Stdio::null())
-        .spawn();
+    // Stopping the target stops graphical-session.target and the services bound to it.
+    run_bounded(&["--user", "stop", "xross-session.target"]);
+    run_bounded(&[
+        "--user",
+        "unset-environment",
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+    ]);
+}
+
+/// `systemctl ARGS`, given up to a second.
+fn run_bounded(args: &[&str]) {
+    let child = std::process::Command::new("systemctl").args(args).stdin(std::process::Stdio::null()).spawn();
     let Ok(mut child) = child else { return };
     for _ in 0..20 {
         if !matches!(child.try_wait(), Ok(None)) {
