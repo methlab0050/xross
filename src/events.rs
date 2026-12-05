@@ -11,9 +11,11 @@
 //!      {"id":1,"x":-1,"windows":2,"current":false},
 //!      {"id":3,"x":0,"windows":1,"current":true}]}]}
 //!   ```
-//!   Rows are top to bottom, workspaces left to right. `active` is the workspace the
-//!   row remembers (where moving into it lands), and `x` is the column relative to it,
-//!   which is how the overview and the built-in minimap line rows up.
+//!   Rows are top to bottom, workspaces left to right. Empty workspaces are included
+//!   (`"windows":0`): one at each end of every row with windows, plus an empty row at
+//!   the top and bottom. `active` is the workspace the row remembers (where moving
+//!   into it lands), and `x` is the column relative to it, which is how the overview
+//!   and the built-in minimap line rows up.
 //! - `{"event":"workspace-osd"}`: a moment to show a workspace indicator, where the
 //!   built-in minimap would appear: after a switch, a refused move, or a reorder.
 //!

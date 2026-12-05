@@ -27,7 +27,6 @@ use smithay::{
 };
 
 use crate::{
-    layout::rows::Coord,
     shaders::RoundedElement,
     shell::{
         PointerHit, has_ssd,
@@ -83,15 +82,13 @@ pub struct OsdBuffers {
     cells: Vec<SolidColorBuffer>,
 }
 
-/// Buffers for overview tiles and slots, keyed so their ids stay stable.
+/// Buffers for overview tiles, keyed so their ids stay stable.
 #[derive(Default)]
 pub struct OverviewBuffers {
     tiles: HashMap<WsId, SolidColorBuffer>,
-    slots: HashMap<Coord, SolidColorBuffer>,
     ring: [SolidColorBuffer; 4],
     // The same, rounded (when the shaders compiled).
     tile_shapes: HashMap<WsId, ssd::CachedShader>,
-    slot_shapes: HashMap<Coord, ssd::CachedShader>,
     ring_shape: ssd::CachedShader,
 }
 
@@ -433,10 +430,9 @@ impl XrossState {
         }
     }
 
-    /// Overview tile backgrounds and the selection ring (front to back). Workspaces and
-    /// drop slots (shown while dragging) all get the same half-transparent tile; the
-    /// overview only shows empty workspaces when you're on them. Tiles and the ring
-    /// round their corners by `overview.corner_radius` (square if the shaders failed).
+    /// Overview tile backgrounds and the selection ring (front to back). Every workspace,
+    /// empty or not, gets the same half-transparent tile. Tiles and the ring round their
+    /// corners by `overview.corner_radius` (square if the shaders failed).
     fn overview_backdrop(
         &self,
         views: &[crate::shell::overview::WsView],
@@ -445,7 +441,6 @@ impl XrossState {
         scale: Scale<f64>,
     ) -> Vec<OutputRenderElement> {
         let now = self.start_time.elapsed();
-        let slots = self.slot_views(now);
         let radius = self.overview_tile_radius(now);
         let mut ui = self.overview_ui.borrow_mut();
         let ui = &mut *ui;
@@ -456,10 +451,6 @@ impl XrossState {
             // Square fallback.
             if let Some(r) = self.selection_rect(now) {
                 out.extend(outline(&mut ui.ring, grow(r, RING_WIDTH), RING_WIDTH, RING, alpha, scale));
-            }
-            for s in &slots {
-                let buf = ui.slots.entry(s.coord).or_default();
-                out.push(OutputRenderElement::Solid(solid(buf, s.rect, TILE_BG, tile_alpha, scale)));
             }
             for v in views {
                 let Some(id) = v.id else { continue };
@@ -493,11 +484,6 @@ impl XrossState {
         if let Some(r) = self.selection_rect(now) {
             out.push(shape(&mut ui.ring_shape, grow(r, RING_WIDTH), radius + RING_WIDTH, RING_WIDTH, RING, alpha));
         }
-        for s in &slots {
-            let cache = ui.slot_shapes.entry(s.coord).or_default();
-            out.push(shape(cache, s.rect, radius, 0.0, TILE_BG, tile_alpha));
-        }
-        ui.slot_shapes.retain(|c, _| slots.iter().any(|s| s.coord == *c));
         for v in views {
             let Some(id) = v.id else { continue };
             let cache = ui.tile_shapes.entry(id).or_default();

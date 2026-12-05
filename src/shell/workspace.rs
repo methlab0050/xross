@@ -147,7 +147,8 @@ impl XrossState {
             return;
         }
         self.prune_workspaces();
-        match self.workspaces.nth_in_row(n) {
+        let space = &self.space;
+        match self.workspaces.nth_in_row(n, |ws| has_windows(space, ws.id)) {
             Some(Target::At(p)) if p == self.workspaces.current() => self.show_workspace_osd(),
             Some(to) => {
                 self.enter_workspace(to);
@@ -167,7 +168,10 @@ impl XrossState {
             return;
         }
         self.prune_workspaces();
-        if self.reflow(|s| s.workspaces.move_current(dir)) {
+        if self.reflow(|s| {
+            let space = &s.space;
+            s.workspaces.move_current(dir, |ws| has_windows(space, ws.id))
+        }) {
             tracing::debug!(?dir, rows = %self.rows_map(), "moved workspace");
         } else {
             self.bump(dir);
@@ -256,15 +260,18 @@ impl XrossState {
         }
     }
 
-    /// Drop empty workspaces (other than the current one) and empty rows; the rest
-    /// slide together.
+    /// Tidy the rows (see [`crate::layout::rows::Rows::normalize`]): drop workspaces
+    /// that emptied while you were elsewhere, keep an empty workspace at each end of
+    /// every row with apps and an empty row above and below. The rest slide together.
     pub fn prune_workspaces(&mut self) {
+        let before = self.workspaces.iter().count();
         let dropped = self.reflow(|s| {
             let space = &s.space;
-            s.workspaces.prune(|ws| has_windows(space, ws.id))
+            let next_id = &mut s.next_ws_id;
+            s.workspaces.normalize(|ws| has_windows(space, ws.id), || Self::new_workspace(next_id))
         });
-        if !dropped.is_empty() {
-            tracing::debug!(rows = %self.rows_map(), "pruned workspaces");
+        if !dropped.is_empty() || self.workspaces.iter().count() != before {
+            tracing::debug!(rows = %self.rows_map(), "tidied workspaces");
         }
     }
 
@@ -272,6 +279,8 @@ impl XrossState {
     /// with the current workspace (from before the change), and every other workspace
     /// slides from where it was drawn to its new place.
     pub fn reflow<R>(&mut self, change: impl FnOnce(&mut Self) -> R) -> R {
+        // Rows scrolled sideways in the overview are indexed by position, which may change.
+        self.flatten_row_scrolls();
         let snapshot = |s: &Self| -> HashMap<WsId, Coord> {
             s.workspaces.iter().map(|(p, ws)| (ws.id, s.workspaces.display(p))).collect()
         };
@@ -283,12 +292,12 @@ impl XrossState {
             (Some(b), Some(a)) => (a.0 - b.0, a.1 - b.1),
             _ => (0, 0),
         };
-        let slides: Vec<(WsId, (i32, i32))> = after
+        let slides: Vec<(WsId, (f64, f64))> = after
             .iter()
             .filter_map(|(id, a)| {
                 let b = before.get(id)?;
                 let d = (b.0 - a.0 + moved.0, b.1 - a.1 + moved.1);
-                (d != (0, 0)).then_some((*id, d))
+                (d != (0, 0)).then_some((*id, (d.0 as f64, d.1 as f64)))
             })
             .collect();
         if moved != (0, 0) {

@@ -13,15 +13,18 @@ alt-tab with live thumbnails, and spring animations that follow your fingers on 
   Press Mod+Right then Mod+Up quickly for the upper-right quadrant, and so on. Snapping
   onto an occupied slot swaps the two windows.
 - **Workspace rows:** move left and right along a row, and up and down between rows.
-  Each row remembers the workspace you were last on, and moving up or down lands there.
-  Going past the end of a row (or above the top row or below the bottom one) opens a
-  new workspace, but only from a workspace with windows. Workspaces that empty out are
-  skipped and removed the next time you move, and the rest close up.
-- **Overview:** shows every workspace with windows, each row centred on the workspace it
-  remembers, and each workspace's windows spread apart so you can see them all. Click
-  or press Enter to go to one, use the arrow keys or scroll to move around (a scroll
-  sticks to horizontal or vertical and snaps onto a workspace), and drag windows
-  between workspaces or onto a new slot at the end of a row; hold a dragged window at
+  Every row with windows has an empty workspace at each end, and there's an empty row
+  above the top row and below the bottom one: that's where new work starts. Each row
+  remembers the workspace you were last on (an empty end included), and moving up or
+  down lands there. From an empty workspace you can only move towards windows.
+  Workspaces that empty out are skipped and removed the next time you move, and the
+  rest close up.
+- **Overview:** shows every workspace, each row centred on the workspace it remembers,
+  and each workspace's windows spread apart so you can see them all. Click or press
+  Enter to go to one; use the arrow keys or scroll to move around (a scroll sticks to
+  horizontal or vertical and snaps onto a workspace; sideways, only the selected row
+  moves, and each row stays where you scrolled it). Drag windows between workspaces,
+  including the empty ones at row ends and in the empty rows; hold a dragged window at
   the screen edge to scroll that way. Start typing to search with your launcher
   (`overview.launcher`, e.g. fuzzel): it's started in the background when the overview
   opens, so it appears instantly with what you typed.
