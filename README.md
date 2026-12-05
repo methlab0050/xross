@@ -95,9 +95,9 @@ file is built into xross ([`resources/default-config.toml`](resources/default-co
 and xross keeps a read-only copy at `~/.local/state/xross/default-config.toml`,
 rewritten whenever the defaults change. The options cover output scale, XWayland
 scaling, gaps, animations, gestures (swipe distances), the overview (size, tile corners
-and spacing, launcher), touchpad and mouse (including scroll speed), appearance (corner
-radius, shadows, font, icon theme, the workspace minimap), startup commands, the
-terminal command and keybinds.
+and spacing, launcher), touchpad and mouse (pointer speed and acceleration, scroll
+speed), appearance (corner radius, shadows, font, icon theme, the workspace minimap),
+startup commands, the terminal command and keybinds.
 
 Logs go to `~/.local/state/xross/xross.log` (the previous run's log is kept as
 `xross.log.old`). Problems in the config file are logged there, and the last good

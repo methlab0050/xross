@@ -232,11 +232,20 @@ pub struct Touchpad {
     pub natural_scroll: bool,
     /// Scales two-finger scrolling in apps (0.5 = half as far).
     pub scroll_factor: f64,
+    /// Pointer speed, -1 (slowest) to 1 (fastest); 0 is libinput's default.
+    pub accel_speed: f64,
+    pub accel_profile: AccelProfile,
 }
 
 impl Default for Touchpad {
     fn default() -> Self {
-        Self { tap: true, natural_scroll: true, scroll_factor: 1.0 }
+        Self {
+            tap: true,
+            natural_scroll: true,
+            scroll_factor: 1.0,
+            accel_speed: 0.0,
+            accel_profile: AccelProfile::Adaptive,
+        }
     }
 }
 
@@ -245,12 +254,25 @@ impl Default for Touchpad {
 pub struct Mouse {
     /// Scales wheel (and trackpoint button) scrolling in apps (0.5 = half as far).
     pub scroll_factor: f64,
+    /// Pointer speed, -1 (slowest) to 1 (fastest); 0 is libinput's default.
+    pub accel_speed: f64,
+    pub accel_profile: AccelProfile,
 }
 
 impl Default for Mouse {
     fn default() -> Self {
-        Self { scroll_factor: 1.0 }
+        Self { scroll_factor: 1.0, accel_speed: 0.0, accel_profile: AccelProfile::Adaptive }
     }
+}
+
+/// How pointer speed responds to how fast you move (libinput's acceleration profiles).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccelProfile {
+    /// Faster movements move the pointer further (libinput's default).
+    Adaptive,
+    /// The same speed however fast you move.
+    Flat,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -342,6 +364,11 @@ impl Config {
         for (name, v) in [("touchpad", self.touchpad.scroll_factor), ("mouse", self.mouse.scroll_factor)] {
             if !(0.05..=10.0).contains(&v) {
                 out.push(format!("{name}.scroll_factor: {v} is outside 0.05..10"));
+            }
+        }
+        for (name, v) in [("touchpad", self.touchpad.accel_speed), ("mouse", self.mouse.accel_speed)] {
+            if !(-1.0..=1.0).contains(&v) {
+                out.push(format!("{name}.accel_speed: {v} is outside -1..1"));
             }
         }
         if let Some(s) = self.output.scale
@@ -581,13 +608,13 @@ impl crate::state::XrossState {
             tracing::warn!("config: {err}");
         }
         self.user_binds = binds;
-        let touchpad = config.touchpad.clone();
+        let (touchpad, mouse) = (config.touchpad.clone(), config.mouse.clone());
         set_current(config);
         self.apply_output_scale();
         self.apply_xwayland_scale();
 
         if let Some(udev) = self.udev.as_ref() {
-            udev.borrow_mut().reconfigure_input(&touchpad);
+            udev.borrow_mut().reconfigure_input(&touchpad, &mouse);
         }
         // Gaps may have changed.
         self.relayout();

@@ -124,10 +124,10 @@ struct OutputSurface {
 }
 
 impl UdevData {
-    /// Reapply touchpad settings to every input device (after a config change).
-    pub fn reconfigure_input(&mut self, touchpad: &crate::config::Touchpad) {
+    /// Reapply touchpad and mouse settings to every input device (after a config change).
+    pub fn reconfigure_input(&mut self, touchpad: &crate::config::Touchpad, mouse: &crate::config::Mouse) {
         for device in &mut self.input_devices {
-            configure_input_device(device, touchpad);
+            configure_input_device(device, touchpad, mouse);
         }
     }
 
@@ -175,7 +175,8 @@ pub fn init_udev(
     event_loop.handle().insert_source(libinput_backend, move |mut event, _, state| {
         match &mut event {
             InputEvent::DeviceAdded { device } => {
-                configure_input_device(device, &crate::config::current().touchpad);
+                let config = crate::config::current();
+                configure_input_device(device, &config.touchpad, &config.mouse);
                 input_udev.borrow_mut().input_devices.push(device.clone());
             }
             InputEvent::DeviceRemoved { device } => input_udev.borrow_mut().input_devices.retain(|d| d != device),
@@ -264,14 +265,43 @@ pub fn init_udev(
     Ok(())
 }
 
-fn configure_input_device(device: &mut smithay::reexports::input::Device, touchpad: &crate::config::Touchpad) {
+fn configure_input_device(
+    device: &mut smithay::reexports::input::Device,
+    touchpad: &crate::config::Touchpad,
+    mouse: &crate::config::Mouse,
+) {
+    use crate::config::AccelProfile;
+    use smithay::reexports::input::AccelProfile as Profile;
+
+    if !device.has_capability(DeviceCapability::Pointer) {
+        return;
+    }
     let is_touchpad = device.config_tap_finger_count() > 0;
     if is_touchpad {
         let _ = device.config_tap_set_enabled(touchpad.tap);
     }
-    if device.has_capability(DeviceCapability::Pointer) && device.config_scroll_has_natural_scroll() {
+    if device.config_scroll_has_natural_scroll() {
         // Natural scrolling (content follows fingers) is for touchpads; mice keep wheels as-is.
         let _ = device.config_scroll_set_natural_scroll_enabled(is_touchpad && touchpad.natural_scroll);
+    }
+    // Pointer speed: touchpads by `[touchpad]`, everything else (mice, trackpoints,
+    // trackballs) by `[mouse]`.
+    if device.config_accel_is_available() {
+        let (speed, profile) = if is_touchpad {
+            (touchpad.accel_speed, touchpad.accel_profile)
+        } else {
+            (mouse.accel_speed, mouse.accel_profile)
+        };
+        let profile = match profile {
+            AccelProfile::Adaptive => Profile::Adaptive,
+            AccelProfile::Flat => Profile::Flat,
+        };
+        if device.config_accel_profiles().contains(&profile) {
+            let _ = device.config_accel_set_profile(profile);
+        }
+        if let Err(err) = device.config_accel_set_speed(speed.clamp(-1.0, 1.0)) {
+            tracing::warn!(device = %device.name(), ?err, "failed to set pointer speed");
+        }
     }
 }
 

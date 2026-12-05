@@ -73,10 +73,17 @@ tap = true
 natural_scroll = true
 # How far two-finger scrolling moves things in apps: 0.5 is half as far, 2.0 twice.
 scroll_factor = 1.0
+# Pointer speed, from -1.0 (slowest) to 1.0 (fastest); 0.0 is libinput's default.
+accel_speed = 0.0
+# "adaptive" moves the pointer further the faster you move; "flat" keeps one speed.
+accel_profile = "adaptive"
 
 [mouse]
 # How far wheel scrolling moves things in apps: 0.5 is half as far, 2.0 twice.
 scroll_factor = 1.0
+# Pointer speed for mice, trackpoints and trackballs, from -1.0 to 1.0, as above.
+accel_speed = 0.0
+accel_profile = "adaptive"
 
 [appearance]
 # Behind everything, and between workspaces while they slide.
