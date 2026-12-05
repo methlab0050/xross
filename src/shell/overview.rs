@@ -1,4 +1,4 @@
-//! The overview: the workspace rows zoomed out to 1/4, GNOME style.
+//! The overview: the workspace grid zoomed out to 1/4, GNOME style.
 //!
 //! Everything is one transform driven by the overview progress `p` (0 = normal view,
 //! 1 = overview): workspaces scale from 1 to `overview.scale` (1/4 by default) and the view centre
@@ -8,10 +8,14 @@
 //!
 //! In the overview: click a workspace (or a window) to go there, arrows + Enter to
 //! pick, Esc to leave, two-finger scroll to pan, and drag windows between workspaces.
-//! Rows are centred on the workspace each one last had current. Dropping on an empty
-//! slot at the end of a row, or above or below the rows, creates a workspace there.
+//! Around the workspaces with windows is a border of empty ones (see
+//! [`crate::layout::grid`]); they're drawn as plain tiles and only become real
+//! workspaces when you go there or drop a window on one.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use smithay::{
     desktop::Window,
@@ -30,10 +34,7 @@ use crate::{
         swipe::{self, Axis, SwipeTracker},
     },
     input::binds::Dir,
-    layout::{
-        rows::{Coord, Pos},
-        splay,
-    },
+    layout::{grid::Coord, splay},
     state::XrossState,
 };
 
@@ -70,19 +71,21 @@ const PAN_VELOCITY_WINDOW: Duration = Duration::from_millis(100);
 /// How far ahead (seconds) a released pan coasts when picking where to snap.
 const PAN_PROJECTION_S: f64 = 0.15;
 
-/// A workspace as drawn this frame, output-local.
+/// A workspace tile as drawn this frame, output-local.
 #[derive(Debug, Clone, Copy)]
 pub struct WsView {
+    /// None for a border tile that has no workspace yet.
     pub id: Option<WsId>,
     pub coord: Coord,
+    /// Whether it has windows.
+    pub occupied: bool,
     pub rect: Rectangle<f64, Logical>,
     pub scale: f64,
 }
 
 #[derive(Debug, Default)]
 struct Pan {
-    /// (time, position along the pan's axis) samples for the release velocity: a row's
-    /// scroll for sideways pans, the centre's row for vertical ones.
+    /// (time, centre position along the pan's axis) samples for the release velocity.
     history: Vec<(Duration, f64)>,
     last_event: Duration,
     /// The axis this pan moves along, once it has travelled far enough to tell.
@@ -91,23 +94,9 @@ struct Pan {
     pending: (f64, f64),
 }
 
-/// How far the overview has scrolled one row sideways, in display units (its tiles are
-/// drawn that much further left).
-#[derive(Debug, Clone, Copy)]
-struct RowScroll {
-    value: f64,
-    anim: Option<Animation>,
-}
-
-impl RowScroll {
-    fn at(&self, now: Duration) -> f64 {
-        self.anim.map_or(self.value, |a| a.value(now))
-    }
-}
-
 /// What's under the pointer in the overview.
 struct OverviewHit {
-    ws: WsId,
+    coord: Coord,
     /// The window there, with the view it's drawn in.
     window: Option<(Window, WsView)>,
 }
@@ -123,7 +112,7 @@ struct OverviewGesture {
 #[derive(Debug)]
 struct Press {
     pos: Point<f64, Logical>,
-    ws: Option<WsId>,
+    coord: Option<Coord>,
     window: Option<Window>,
     /// Pointer offset from the window's content origin, in unscaled logical px.
     grab: Point<f64, Logical>,
@@ -137,18 +126,14 @@ pub struct Overview {
     gesture: Option<OverviewGesture>,
     center: (f64, f64),
     center_anim: (Option<Animation>, Option<Animation>),
-    /// The selected workspace (the current one when the overview opens).
-    pub selected: WsId,
+    /// The selected tile (the current workspace when the overview opens).
+    pub selected: Coord,
     press: Option<Press>,
     /// Two/three-finger pan in progress.
     pan: Option<Pan>,
     /// Workspaces sliding to their new places (see [`XrossState::reflow`]), by id:
-    /// offsets in display units, animating to 0.
+    /// offsets in grid units, animating to 0.
     shifts: HashMap<WsId, (Animation, Animation)>,
-    /// Rows scrolled sideways in the overview, by row index. Horizontal moves scroll only
-    /// the selected row, and each row keeps its scroll until the overview closes or the
-    /// layout changes (then it's folded into `shifts`, see `flatten_row_scrolls`).
-    row_scroll: HashMap<usize, RowScroll>,
     /// While dragging a window: the screen edge the pointer rests at, and a counter so
     /// a stale edge timer can tell it's been replaced.
     edge: Option<Dir>,
@@ -217,7 +202,7 @@ impl XrossState {
         // Where the zoom ends up at p = 0: the camera, except while swiping the open
         // overview closed, which lands on the selected workspace.
         let home = if self.overview.open && self.overview.gesture.is_some() {
-            self.drawn_at(self.selected_ws(), now).unwrap_or_else(|| self.camera_pos(now))
+            self.drawn(self.selected_coord(), now)
         } else {
             self.camera_pos(now)
         };
@@ -322,44 +307,43 @@ impl XrossState {
         Rectangle::new((cx - size.w / 2.0, cy - size.h / 2.0).into(), size)
     }
 
-    /// How far row `row` is scrolled sideways in the overview right now.
-    fn row_scroll_at(&self, row: usize, now: Duration) -> f64 {
-        self.overview.row_scroll.get(&row).map_or(0.0, |s| s.at(now))
+    /// Where the tile at `c` is drawn this frame, in grid units: `c`, plus the slide of
+    /// the workspace there, if any.
+    fn drawn(&self, c: Coord, now: Duration) -> (f64, f64) {
+        let (sx, sy) = self.workspaces.get(c).map_or((0.0, 0.0), |ws| self.shift_of(ws.id, now));
+        (c.0 as f64 + sx, c.1 as f64 + sy)
     }
 
-    /// Where a workspace is drawn this frame, in display units: its display position,
-    /// plus any slide, minus its row's sideways scroll.
-    fn drawn(&self, p: Pos, id: WsId, now: Duration) -> (f64, f64) {
-        let (x, y) = self.workspaces.display(p);
-        let (sx, sy) = self.shift_of(id, now);
-        (x as f64 + sx - self.row_scroll_at(p.row, now), y as f64 + sy)
+    /// Whether the overview shows a tile at `c` (see [`crate::layout::grid::Grid::visible`]).
+    fn shows(&self, c: Coord, occ: &HashSet<WsId>) -> bool {
+        self.workspaces.visible(c, |ws| occ.contains(&ws.id))
     }
 
-    fn drawn_at(&self, id: WsId, now: Duration) -> Option<(f64, f64)> {
-        self.ws_pos(id).map(|p| self.drawn(p, id, now))
-    }
-
-    /// The selected workspace, or the current one if it's gone.
-    fn selected_ws(&self) -> WsId {
+    /// The selected tile, or the current workspace if it's no longer shown.
+    fn selected_coord(&self) -> Coord {
         let s = self.overview.selected;
-        if self.ws_pos(s).is_some() { s } else { self.current_ws() }
+        if self.shows(s, &self.occupied_ids()) { s } else { self.workspaces.current() }
     }
 
-    fn display_f(c: Coord) -> (f64, f64) {
+    fn coord_f(c: Coord) -> (f64, f64) {
         (c.0 as f64, c.1 as f64)
     }
 
-    /// Workspaces on screen this frame (output-local rects), the empty ones included.
+    /// Workspace tiles on screen this frame (output-local rects). Once the overview
+    /// shows, that includes the empty border tiles.
     pub fn workspace_views(&self, now: Duration) -> Vec<WsView> {
         let f = self.frame(now);
         let screen = Rectangle::from_size(f.out_size);
+        let occ = self.occupied_ids();
         self.workspaces
-            .iter()
-            .filter_map(|(p, ws)| {
-                let rect = Self::tile_rect(&f, self.drawn(p, ws.id, now));
+            .tiles(|ws| occ.contains(&ws.id), f.p > 0.0)
+            .into_iter()
+            .filter_map(|(c, ws)| {
+                let rect = Self::tile_rect(&f, self.drawn(c, now));
                 rect.overlaps(screen).then_some(WsView {
-                    id: Some(ws.id),
-                    coord: self.workspaces.display(p),
+                    id: ws.map(|ws| ws.id),
+                    coord: c,
+                    occupied: ws.is_some_and(|ws| occ.contains(&ws.id)),
                     rect,
                     scale: f.scale,
                 })
@@ -373,53 +357,28 @@ impl XrossState {
         if f.p <= 0.0 {
             return None;
         }
-        Some(Self::tile_rect(&f, self.drawn_at(self.selected_ws(), now)?))
+        Some(Self::tile_rect(&f, self.drawn(self.selected_coord(), now)))
     }
 
-    /// Fold every row's sideways scroll into its workspaces' slides and clear it, so the
-    /// layout can change (or the overview close) without anything jumping: they slide
-    /// from where they're drawn to their display positions.
-    pub(super) fn flatten_row_scrolls(&mut self) {
-        let now = self.start_time.elapsed();
-        let scrolls: Vec<(usize, f64)> = self.overview.row_scroll.drain().map(|(row, s)| (row, s.at(now))).collect();
-        let mut slides = Vec::new();
-        for (row, s) in scrolls {
-            if s.abs() < 1e-6 {
-                continue;
-            }
-            for (p, ws) in self.workspaces.iter() {
-                if p.row == row {
-                    slides.push((ws.id, (-s, 0.0)));
-                }
-            }
-        }
-        self.slide_workspaces(&slides);
+    /// The tile a dragged window would drop onto, if a window is being dragged.
+    pub fn drop_target(&self) -> Option<Coord> {
+        self.overview.press.as_ref().filter(|p| p.dragging && p.window.is_some())?;
+        let pos = self.seat.get_pointer()?.current_location();
+        self.overview_hit(pos).map(|h| h.coord)
     }
 
-    /// Scroll row `row` so the column at display x `to` sits in the middle.
-    fn scroll_row_to(&mut self, row: usize, to: f64, velocity: f64) {
-        let now = self.start_time.elapsed();
-        let from = self.row_scroll_at(row, now);
-        if (from - to).abs() < 1e-6 && velocity == 0.0 {
-            return;
-        }
-        let anim = Animation::new(from, to, velocity, pan_spring(), now);
-        self.overview.row_scroll.insert(row, RowScroll { value: to, anim: Some(anim) });
-    }
-
-    /// The workspace in row `row` drawn nearest to x `at` (display units, scroll
-    /// included); the middle of the screen is x 0.
-    fn nearest_in_row(&self, row: usize, at: f64) -> Option<WsId> {
-        let now = self.start_time.elapsed();
-        let scroll = self.row_scroll_at(row, now);
-        (0..self.workspaces.row_len(row))
-            .map(|col| Pos { row, col })
+    /// The shown tile nearest to `at` (grid units) among those `filter` accepts.
+    fn nearest_tile(&self, at: (f64, f64), filter: impl Fn(Coord) -> bool) -> Option<Coord> {
+        let occ = self.occupied_ids();
+        self.workspaces
+            .tiles(|ws| occ.contains(&ws.id), true)
+            .into_iter()
+            .map(|(c, _)| c)
+            .filter(|&c| filter(c))
             .min_by(|a, b| {
-                let d = |p: &Pos| (self.workspaces.display(*p).0 as f64 - scroll - at).abs();
+                let d = |c: &Coord| (c.0 as f64 - at.0).hypot(c.1 as f64 - at.1);
                 d(a).total_cmp(&d(b))
             })
-            .and_then(|p| self.workspaces.get(p))
-            .map(|ws| ws.id)
     }
 
     /// Toggling it closed goes to the selected workspace (Esc is the way to back out).
@@ -439,28 +398,27 @@ impl XrossState {
             self.overview.center = cam;
             self.overview.center_anim = (None, None);
         }
-        self.overview.selected = self.current_ws();
+        self.overview.selected = self.workspaces.current();
         self.overview.open = true;
         self.overview.progress = Some(Animation::new(p, 1.0, 0.0, overview_spring(), now));
-        self.set_center_target(Self::display_f(self.current_display()));
+        self.set_center_target(Self::coord_f(self.current_display()));
         self.refresh_pointer_focus();
         tracing::debug!("overview open");
     }
 
-    /// Leave the overview, optionally going to workspace `target`.
-    pub fn close_overview(&mut self, target: Option<WsId>) {
+    /// Leave the overview, optionally going to the workspace at `target` (an empty one
+    /// is made there if needed).
+    pub fn close_overview(&mut self, target: Option<Coord>) {
         let now = self.start_time.elapsed();
         let p = self.overview_progress(now);
-        // Rows scrolled sideways slide back as it closes.
-        self.flatten_row_scrolls();
         if let Some(to) = target
-            && to != self.current_ws()
+            && to != self.workspaces.current()
         {
-            self.enter_workspace_id(to);
+            self.enter_workspace(to);
         }
         // The normal view should land exactly on the current workspace.
         self.settle_camera();
-        self.set_center_target(Self::display_f(self.current_display()));
+        self.set_center_target(Self::coord_f(self.current_display()));
         self.overview.open = false;
         self.overview.press = None;
         self.overview.edge = None;
@@ -484,38 +442,19 @@ impl XrossState {
             ov.center_anim.1 = None;
         }
         ov.shifts.retain(|_, (x, y)| !(x.is_done(now) && y.is_done(now)));
-        for s in ov.row_scroll.values_mut() {
-            if s.anim.is_some_and(|a| a.is_done(now)) {
-                s.anim = None;
-            }
-        }
     }
 
-    /// Select workspace `id`: scroll its row so it's in the middle, and glide the view
-    /// to its row.
-    fn select(&mut self, id: WsId) {
-        self.overview.selected = id;
-        let Some(p) = self.ws_pos(id) else { return };
-        let (x, y) = self.workspaces.display(p);
-        self.scroll_row_to(p.row, x as f64, 0.0);
-        self.set_center_target((0.0, y as f64));
+    /// Select the tile at `c` and glide the view onto it.
+    fn select(&mut self, c: Coord) {
+        self.overview.selected = c;
+        self.set_center_target(Self::coord_f(c));
     }
 
-    /// The workspace next to the selected one in `dir`: along its row, or for up and
-    /// down, the one drawn in the middle of the next row (each row keeps its scroll).
-    fn overview_neighbour(&self, dir: Dir) -> Option<WsId> {
-        let from = self.ws_pos(self.selected_ws())?;
-        match dir {
-            Dir::Left | Dir::Right => {
-                let to = self.workspaces.step_in_row(from, dir)?;
-                self.workspaces.get(to).map(|ws| ws.id)
-            }
-            Dir::Up => self.nearest_in_row(from.row.checked_sub(1)?, 0.0),
-            Dir::Down => {
-                let row = from.row + 1;
-                (row < self.workspaces.row_count()).then(|| self.nearest_in_row(row, 0.0)).flatten()
-            }
-        }
+    /// The next shown tile from the selected one in `dir` (skipping gaps too wide to
+    /// have a border tile).
+    fn overview_neighbour(&self, dir: Dir) -> Option<Coord> {
+        let occ = self.occupied_ids();
+        self.workspaces.step_to(self.selected_coord(), dir, |ws| occ.contains(&ws.id), |c| self.shows(c, &occ))
     }
 
     // --- Keyboard ---
@@ -551,7 +490,7 @@ impl XrossState {
 
     // --- Pointer ---
 
-    /// What's under a global position: the workspace, and the window there.
+    /// What's under a global position: the tile, and the window there.
     fn overview_hit(&self, pos: Point<f64, Logical>) -> Option<OverviewHit> {
         let now = self.start_time.elapsed();
         let local = pos - self.output_rect().loc.to_f64();
@@ -559,7 +498,7 @@ impl XrossState {
             if !view.rect.contains(local) {
                 continue;
             }
-            let id = view.id?;
+            let Some(id) = view.id else { return Some(OverviewHit { coord: view.coord, window: None }) };
             // Back into the workspace's own (unscaled, global) coordinates.
             let inner = (local - view.rect.loc).downscale(view.scale) + self.output_rect().loc.to_f64();
             let window = self
@@ -578,7 +517,7 @@ impl XrossState {
                     })
                 })
                 .cloned();
-            return Some(OverviewHit { ws: id, window: window.map(|w| (w, view)) });
+            return Some(OverviewHit { coord: view.coord, window: window.map(|w| (w, view)) });
         }
         None
     }
@@ -587,8 +526,8 @@ impl XrossState {
         let now = self.start_time.elapsed();
         if pressed {
             let hit = self.overview_hit(pos);
-            let (ws, window) = match hit {
-                Some(OverviewHit { ws, window }) => (Some(ws), window),
+            let (coord, window) = match hit {
+                Some(OverviewHit { coord, window }) => (Some(coord), window),
                 None => (None, None),
             };
             let grab = match &window {
@@ -600,24 +539,24 @@ impl XrossState {
                 }
                 None => Point::default(),
             };
-            self.overview.press = Some(Press { pos, ws, window: window.map(|(w, _)| w), grab, dragging: false });
+            self.overview.press = Some(Press { pos, coord, window: window.map(|(w, _)| w), grab, dragging: false });
             return;
         }
 
-        let target = self.overview_hit(pos).map(|h| h.ws);
+        let target = self.overview_hit(pos).map(|h| h.coord);
         let Some(press) = self.overview.press.take() else { return };
         self.overview.edge = None;
         if press.dragging {
             if let (Some(window), Some(to)) = (press.window, target) {
                 self.drop_window(&window, to);
             }
-        } else if let Some(id) = target
-            && target == press.ws
+        } else if let Some(c) = target
+            && target == press.coord
         {
             // A click: go there (focusing the clicked window, if any).
-            self.overview_close_pending = Some(Some(id));
+            self.overview_close_pending = Some(Some(c));
             self.overview_focus_pending = press.window;
-        } else if press.ws.is_none() && target.is_none() {
+        } else if press.coord.is_none() && target.is_none() {
             // Clicking the background leaves, to the selected workspace.
             self.overview_close_pending = Some(Some(self.overview.selected));
         }
@@ -697,15 +636,15 @@ impl XrossState {
         self.overview.press.as_ref().is_some_and(|p| p.dragging && p.window.as_ref() == Some(window))
     }
 
-    /// Move a window to a workspace (an empty one at a row's end, or in the empty row
-    /// above or below, starts new work there), then tidy up: a workspace it leaves empty
-    /// goes, and a new empty end or row appears where needed.
-    fn drop_window(&mut self, window: &Window, to: WsId) {
-        if !window.alive() || workspace_of(window) == Some(to) {
+    /// Move a window to the workspace at `to` (making one there if it's a border
+    /// tile), then drop a workspace it left empty.
+    fn drop_window(&mut self, window: &Window, to: Coord) {
+        if !window.alive() || self.workspaces.get(to).is_some_and(|ws| workspace_of(window) == Some(ws.id)) {
             return;
         }
-        tracing::debug!(to, "overview drop");
-        self.transfer_window(window, to);
+        tracing::debug!(?to, "overview drop");
+        let to_ws = self.open_workspace(to);
+        self.transfer_window(window, to_ws);
         self.overview.selected = to;
         self.prune_workspaces();
     }
@@ -742,30 +681,25 @@ impl XrossState {
 
         // `gestures.overview_swipe_px_per_workspace` of travel moves one workspace.
         let per = crate::config::current().gestures.overview_swipe_px_per_workspace.max(1.0);
-        let sample = match axis {
-            // Sideways: only the selected workspace's row scrolls.
-            Some(Axis::X) => self.ws_pos(self.selected_ws()).map(|p| {
-                let to = self.row_scroll_at(p.row, now) + dx / per;
-                self.overview.row_scroll.insert(p.row, RowScroll { value: to, anim: None });
-                if let Some(id) = self.nearest_in_row(p.row, 0.0) {
-                    self.overview.selected = id;
-                }
-                to
-            }),
-            // Up and down: between rows, each drawn with its own scroll.
-            Some(Axis::Y) => {
-                let cur = self.overview_center(now);
-                let to = (cur.0, cur.1 + dy / per);
-                self.overview.center_anim = (None, None);
-                self.overview.center = to;
-                let row = self.nearest_row(to.1);
-                if let Some(id) = row.and_then(|r| self.nearest_in_row(r, 0.0)) {
-                    self.overview.selected = id;
-                }
-                Some(to.1)
+        let sample = axis.map(|axis| {
+            let cur = self.overview_center(now);
+            let to = (cur.0 + dx / per, cur.1 + dy / per);
+            self.overview.center_anim = (None, None);
+            self.overview.center = to;
+            // The selection follows the tile nearest the middle, along the pan's line.
+            let sel = self.selected_coord();
+            let line = move |c: Coord| match axis {
+                Axis::X => c.1 == sel.1,
+                Axis::Y => c.0 == sel.0,
+            };
+            if let Some(c) = self.nearest_tile(to, line) {
+                self.overview.selected = c;
             }
-            None => None,
-        };
+            match axis {
+                Axis::X => to.0,
+                Axis::Y => to.1,
+            }
+        });
         if let (Some(pan), Some(v)) = (self.overview.pan.as_mut(), sample) {
             pan.history.push((now, v));
             pan.history.retain(|(t, _)| now.saturating_sub(*t) <= PAN_VELOCITY_WINDOW);
@@ -810,30 +744,30 @@ impl XrossState {
             }
             _ => 0.0,
         };
-        match axis {
-            Axis::X => {
-                // Settle the row on the workspace it would coast to.
-                let Some(p) = self.ws_pos(self.selected_ws()) else { return };
-                let projected = velocity * PAN_PROJECTION_S;
-                let Some(target) = self.nearest_in_row(p.row, projected) else { return };
-                let Some(tp) = self.ws_pos(target) else { return };
-                tracing::debug!(velocity, target, "overview pan snap (row)");
-                self.overview.selected = target;
-                self.scroll_row_to(p.row, self.workspaces.display(tp).0 as f64, velocity);
-            }
-            Axis::Y => {
-                let cur = self.overview_center(now);
-                let Some(row) = self.nearest_row(cur.1 + velocity * PAN_PROJECTION_S) else { return };
-                let Some(target) = self.nearest_in_row(row, 0.0) else { return };
-                tracing::debug!(velocity, target, "overview pan snap");
-                self.overview.selected = target;
-                self.overview.center = (0.0, row as f64);
-                self.overview.center_anim = (
-                    Some(Animation::new(cur.0, 0.0, 0.0, pan_spring(), now)),
-                    Some(Animation::new(cur.1, row as f64, velocity, pan_spring(), now)),
-                );
-            }
-        }
+        // Settle on the tile it would coast to, along the pan's line.
+        let cur = self.overview_center(now);
+        let sel = self.selected_coord();
+        let at = match axis {
+            Axis::X => (cur.0 + velocity * PAN_PROJECTION_S, sel.1 as f64),
+            Axis::Y => (sel.0 as f64, cur.1 + velocity * PAN_PROJECTION_S),
+        };
+        let line = |c: Coord| match axis {
+            Axis::X => c.1 == sel.1,
+            Axis::Y => c.0 == sel.0,
+        };
+        let Some(target) = self.nearest_tile(at, line) else { return };
+        tracing::debug!(velocity, ?target, "overview pan snap");
+        self.overview.selected = target;
+        let to = Self::coord_f(target);
+        let (vx, vy) = match axis {
+            Axis::X => (velocity, 0.0),
+            Axis::Y => (0.0, velocity),
+        };
+        self.overview.center = to;
+        self.overview.center_anim = (
+            Some(Animation::new(cur.0, to.0, vx, pan_spring(), now)),
+            Some(Animation::new(cur.1, to.1, vy, pan_spring(), now)),
+        );
     }
 
     /// A mouse wheel notch: one workspace that way.
@@ -841,12 +775,6 @@ impl XrossState {
         if let Some(to) = self.overview_neighbour(dir) {
             self.select(to);
         }
-    }
-
-    /// The row nearest to y `at` (display units).
-    fn nearest_row(&self, at: f64) -> Option<usize> {
-        let n = self.workspaces.row_count();
-        (n > 0).then(|| (at.round().max(0.0) as usize).min(n - 1))
     }
 
     // --- 4-finger swipe ---
@@ -859,8 +787,8 @@ impl XrossState {
             let cam = self.camera_pos(now);
             self.overview.center = cam;
             self.overview.center_anim = (None, None);
-            self.overview.selected = self.current_ws();
-            self.set_center_target(Self::display_f(self.current_display()));
+            self.overview.selected = self.workspaces.current();
+            self.set_center_target(Self::coord_f(self.current_display()));
             self.switcher_cancel();
         }
         self.overview.progress = None;

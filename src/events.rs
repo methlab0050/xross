@@ -6,22 +6,23 @@
 //!   then whenever it changes (switches, reordering, windows opening, closing or
 //!   moving between workspaces):
 //!   ```json
-//!   {"event":"workspaces","current":{"row":0,"col":1,"id":3},
-//!    "rows":[{"active":1,"workspaces":[
-//!      {"id":1,"x":-1,"windows":2,"current":false},
-//!      {"id":3,"x":0,"windows":1,"current":true}]}]}
+//!   {"event":"workspaces","current":{"x":1,"y":0,"id":3},
+//!    "workspaces":[
+//!      {"id":1,"x":0,"y":0,"windows":2,"current":false},
+//!      {"id":3,"x":1,"y":0,"windows":1,"current":true}]}
 //!   ```
-//!   Rows are top to bottom, workspaces left to right. Empty workspaces are included
-//!   (`"windows":0`): one at each end of every row with windows, plus an empty row at
-//!   the top and bottom. `active` is the workspace the row remembers (where moving
-//!   into it lands), and `x` is the column relative to it, which is how the overview
-//!   and the built-in minimap line rows up.
+//!   Workspaces sit on a grid (x to the right, y down) and are listed row by row.
+//!   Coordinates never change on their own, so they can be negative and have gaps.
+//!   Only workspaces with windows are listed, plus the current one even when it's
+//!   empty (`"windows":0`). The empty tiles the overview shows around them are every
+//!   unlisted coordinate directly left, right, above or below a workspace with windows.
 //! - `{"event":"workspace-osd"}`: a moment to show a workspace indicator, where the
 //!   built-in minimap would appear: after a switch, a refused move, or a reorder.
 //!
 //! Commands go the other way through `xross msg` (e.g. `xross msg workspace 2`).
 
 use std::{
+    collections::HashMap,
     io::{ErrorKind, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
@@ -29,7 +30,10 @@ use std::{
 
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 
-use crate::{shell::workspace::workspace_of, state::XrossState};
+use crate::{
+    shell::workspace::{WsId, workspace_of},
+    state::XrossState,
+};
 
 pub const EVENTS_ENV: &str = "XROSS_EVENTS_SOCKET";
 
@@ -91,30 +95,26 @@ fn send(stream: &mut UnixStream, line: &str) -> bool {
 impl XrossState {
     /// The workspace layout as a `workspaces` event line (see the module docs).
     pub fn workspaces_event(&self) -> String {
-        let cur = self.workspaces.current();
+        let (cx, cy) = self.workspaces.current();
         let cur_id = self.current_ws();
-        let mut rows: Vec<(i64, Vec<String>)> = Vec::new();
-        for (p, ws) in self.workspaces.iter() {
-            let x = self.workspaces.display(p).0;
-            if rows.len() <= p.row {
-                rows.push((p.col as i64 - x as i64, Vec::new()));
-            }
-            let windows = self.space.elements().filter(|w| workspace_of(w) == Some(ws.id)).count();
-            rows[p.row].1.push(format!(
-                r#"{{"id":{},"x":{x},"windows":{windows},"current":{}}}"#,
-                ws.id,
-                ws.id == cur_id
-            ));
+        let mut windows: HashMap<WsId, usize> = HashMap::new();
+        for ws in self.space.elements().filter_map(workspace_of) {
+            *windows.entry(ws).or_default() += 1;
         }
-        let rows: Vec<String> = rows
-            .into_iter()
-            .map(|(active, wss)| format!(r#"{{"active":{active},"workspaces":[{}]}}"#, wss.join(",")))
+        let workspaces: Vec<String> = self
+            .workspaces
+            .iter()
+            .filter_map(|((x, y), ws)| {
+                let n = windows.get(&ws.id).copied().unwrap_or(0);
+                let current = ws.id == cur_id;
+                // Empty ones not yet pruned are left out, so they don't cause churn.
+                (n > 0 || current)
+                    .then(|| format!(r#"{{"id":{},"x":{x},"y":{y},"windows":{n},"current":{current}}}"#, ws.id))
+            })
             .collect();
         format!(
-            r#"{{"event":"workspaces","current":{{"row":{},"col":{},"id":{cur_id}}},"rows":[{}]}}"#,
-            cur.row,
-            cur.col,
-            rows.join(",")
+            r#"{{"event":"workspaces","current":{{"x":{cx},"y":{cy},"id":{cur_id}}},"workspaces":[{}]}}"#,
+            workspaces.join(",")
         )
     }
 

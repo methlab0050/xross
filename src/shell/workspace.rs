@@ -1,11 +1,15 @@
-//! Workspaces in rows ([`crate::layout::rows`]).
+//! Workspaces on a grid ([`crate::layout::grid`]).
 //!
 //! Every window stays in the one [`Space`] and is tagged with the id of its workspace;
 //! windows on other workspaces are simply not drawn, hit-tested or sent frame
 //! callbacks. Untagged windows (X11 override-redirect menus, tooltips) are visible on
 //! every workspace.
 
-use std::{cell::Cell, collections::HashMap, time::Duration};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use smithay::{
     backend::input::InputTime,
@@ -16,7 +20,7 @@ use smithay::{
 use crate::{
     input::binds::Dir,
     layout::{
-        rows::{Coord, Pos, Target},
+        grid::Coord,
         snap::{Slot, Tiling},
     },
     state::XrossState,
@@ -24,7 +28,7 @@ use crate::{
 
 pub type WsId = u64;
 
-/// A minimap cell: (display coordinate, occupied, current).
+/// A minimap cell: (grid coordinate, occupied, current).
 pub type OsdCell = (Coord, bool, bool);
 /// Minimap bounds: (min x, min y, max x, max y).
 pub type OsdBounds = (i32, i32, i32, i32);
@@ -57,13 +61,19 @@ fn set_workspace(window: &Window, ws: WsId) {
     window.user_data().get::<WsTag>().unwrap().0.set(Some(ws));
 }
 
-pub(crate) fn has_windows(space: &Space<Window>, ws: WsId) -> bool {
-    space.elements().any(|w| workspace_of(w) == Some(ws))
+/// The workspaces that have windows.
+pub(crate) fn occupied_ids(space: &Space<Window>) -> HashSet<WsId> {
+    space.elements().filter_map(workspace_of).collect()
 }
 
 impl XrossState {
     pub fn current_ws(&self) -> WsId {
         self.workspaces.current_ws().id
+    }
+
+    /// The workspaces that have windows (for the grid's `occupied` checks).
+    pub fn occupied_ids(&self) -> HashSet<WsId> {
+        occupied_ids(&self.space)
     }
 
     /// Whether `window` is on the current workspace (or on all of them).
@@ -86,19 +96,14 @@ impl XrossState {
         self.workspaces.iter().find(|(_, w)| w.id == ws).map(|(_, w)| w)
     }
 
-    /// Where workspace `ws` is stored.
-    pub fn ws_pos(&self, ws: WsId) -> Option<Pos> {
+    /// Where workspace `ws` is on the grid, if it still exists.
+    pub fn ws_coord(&self, ws: WsId) -> Option<Coord> {
         self.workspaces.find(|w| w.id == ws)
     }
 
-    /// Where workspace `ws` is drawn.
-    pub fn ws_display(&self, ws: WsId) -> Option<Coord> {
-        self.ws_pos(ws).map(|p| self.workspaces.display(p))
-    }
-
-    /// The current workspace's display position (where the camera rests).
+    /// The current workspace's coordinate (where the camera rests).
     pub fn current_display(&self) -> Coord {
-        self.workspaces.display(self.workspaces.current())
+        self.workspaces.current()
     }
 
     pub fn tiling(&self, ws: WsId) -> Option<&Tiling<Window>> {
@@ -120,9 +125,9 @@ impl XrossState {
     }
 
     /// Where a move in `dir` from the current workspace goes, if the rules allow it.
-    pub fn switch_target(&self, dir: Dir) -> Option<Target> {
-        let space = &self.space;
-        self.workspaces.target(dir, |ws| has_windows(space, ws.id))
+    pub fn switch_target(&self, dir: Dir) -> Option<Coord> {
+        let occ = self.occupied_ids();
+        self.workspaces.target(dir, |ws| occ.contains(&ws.id))
     }
 
     /// Workspace-mod+arrow: go to the neighbouring workspace, if the rules allow it.
@@ -132,7 +137,7 @@ impl XrossState {
         }
         self.prune_workspaces();
         let Some(to) = self.switch_target(dir) else {
-            tracing::debug!(?dir, rows = %self.rows_map(), "workspace move not allowed");
+            tracing::debug!(?dir, grid = %self.grid_map(), "workspace move not allowed");
             self.show_workspace_osd();
             self.bump(dir);
             return;
@@ -141,38 +146,39 @@ impl XrossState {
         self.animate_switch();
     }
 
-    /// Go to the `n`th workspace (1-based) of the current row, if there is one.
+    /// Go to the `n`th (1-based) workspace with windows in the current row, if there is one.
     pub fn switch_to_nth_workspace(&mut self, n: usize) {
         if self.camera.gesture.is_some() {
             return;
         }
         self.prune_workspaces();
-        let space = &self.space;
-        match self.workspaces.nth_in_row(n, |ws| has_windows(space, ws.id)) {
-            Some(Target::At(p)) if p == self.workspaces.current() => self.show_workspace_osd(),
-            Some(to) => {
-                self.enter_workspace(to);
+        let occ = self.occupied_ids();
+        match self.workspaces.nth_in_row(n, |ws| occ.contains(&ws.id)) {
+            Some(c) if c == self.workspaces.current() => self.show_workspace_osd(),
+            Some(c) => {
+                self.enter_workspace(c);
                 self.animate_switch();
             }
             None => {
-                tracing::debug!(n, rows = %self.rows_map(), "no such workspace in this row");
+                tracing::debug!(n, grid = %self.grid_map(), "no such workspace in this row");
                 self.show_workspace_osd();
             }
         }
     }
 
-    /// Move the current workspace along its row (left/right), or its whole row up or
-    /// down. Everything else slides out of the way; the view stays on it.
+    /// Move the current workspace one step in `dir`, swapping with the workspace
+    /// there. The view stays on it; the other one slides out of the way.
     pub fn reorder_workspace(&mut self, dir: Dir) {
         if self.camera.gesture.is_some() {
             return;
         }
         self.prune_workspaces();
-        if self.reflow(|s| {
-            let space = &s.space;
-            s.workspaces.move_current(dir, |ws| has_windows(space, ws.id))
-        }) {
-            tracing::debug!(?dir, rows = %self.rows_map(), "moved workspace");
+        let occ = self.occupied_ids();
+        if self.reflow(|s| s.workspaces.swap(dir, |ws| occ.contains(&ws.id))) {
+            if self.overview_open() {
+                self.overview.selected = self.workspaces.current();
+            }
+            tracing::debug!(?dir, grid = %self.grid_map(), "moved workspace");
         } else {
             self.bump(dir);
         }
@@ -189,24 +195,19 @@ impl XrossState {
             return;
         };
         self.prune_workspaces();
-        // The window is on the current workspace, so it's occupied and may open new ones.
         let Some(to) = self.switch_target(dir) else { return };
         self.pin_camera();
-        let to = self.open_workspace(to);
-        let Some(to_ws) = self.workspaces.get(to).map(|w| w.id) else { return };
+        let to_ws = self.open_workspace(to);
         self.transfer_window(&window, to_ws);
-        self.enter_workspace(Target::At(to));
+        self.enter_workspace(to);
         self.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
         self.animate_switch();
     }
 
-    /// Create the target's workspace if needed (without switching), keeping the view
-    /// still. Returns where it is.
-    pub fn open_workspace(&mut self, to: Target) -> Pos {
-        self.reflow(|s| {
-            let next_id = &mut s.next_ws_id;
-            s.workspaces.open(to, || Self::new_workspace(next_id))
-        })
+    /// Make the workspace at `c` exist (without switching to it). Returns its id.
+    pub fn open_workspace(&mut self, c: Coord) -> WsId {
+        let next_id = &mut self.next_ws_id;
+        self.workspaces.open(c, || Self::new_workspace(next_id)).id
     }
 
     /// Move a window to another workspace, keeping its position and snap slot (which
@@ -233,17 +234,16 @@ impl XrossState {
         }
     }
 
-    /// The logical part of a switch: make `to` current (creating it if needed), move
-    /// keyboard and pointer focus there, show the OSD. The camera animates separately.
-    pub fn enter_workspace(&mut self, to: Target) {
+    /// The logical part of a switch: make `to` current (creating its workspace if
+    /// needed), move keyboard and pointer focus there, show the OSD. The camera
+    /// animates separately.
+    pub fn enter_workspace(&mut self, to: Coord) {
         self.pin_camera();
         self.snap_combo.cancel();
         self.snap_snapshot = None;
-        self.reflow(|s| {
-            let next_id = &mut s.next_ws_id;
-            s.workspaces.switch_to(to, || Self::new_workspace(next_id));
-        });
-        tracing::debug!(?to, rows = %self.rows_map(), "switched workspace");
+        let next_id = &mut self.next_ws_id;
+        self.workspaces.switch_to(to, || Self::new_workspace(next_id));
+        tracing::debug!(?to, grid = %self.grid_map(), "switched workspace");
         self.focus_top_window();
         self.refresh_pointer_focus();
         self.show_workspace_osd();
@@ -251,39 +251,29 @@ impl XrossState {
 
     /// Go to the workspace with id `ws`, if it still exists.
     pub fn enter_workspace_id(&mut self, ws: WsId) -> bool {
-        match self.ws_pos(ws) {
-            Some(p) => {
-                self.enter_workspace(Target::At(p));
+        match self.ws_coord(ws) {
+            Some(c) => {
+                self.enter_workspace(c);
                 true
             }
             None => false,
         }
     }
 
-    /// Tidy the rows (see [`crate::layout::rows::Rows::normalize`]): drop workspaces
-    /// that emptied while you were elsewhere, keep an empty workspace at each end of
-    /// every row with apps and an empty row above and below. The rest slide together.
+    /// Drop empty workspaces other than the current one. Nothing moves: an empty
+    /// coordinate looks the same whether or not a workspace is stored there.
     pub fn prune_workspaces(&mut self) {
-        let before = self.workspaces.iter().count();
-        let dropped = self.reflow(|s| {
-            let space = &s.space;
-            let next_id = &mut s.next_ws_id;
-            s.workspaces.normalize(|ws| has_windows(space, ws.id), || Self::new_workspace(next_id))
-        });
-        if !dropped.is_empty() || self.workspaces.iter().count() != before {
-            tracing::debug!(rows = %self.rows_map(), "tidied workspaces");
+        let occ = self.occupied_ids();
+        if !self.workspaces.prune(|ws| occ.contains(&ws.id)).is_empty() {
+            tracing::debug!(grid = %self.grid_map(), "pruned workspaces");
         }
     }
 
-    /// Change the workspace layout without anything jumping on screen: the view moves
-    /// with the current workspace (from before the change), and every other workspace
+    /// Move workspaces around without anything jumping on screen: the view moves with
+    /// the current workspace (from before the change), and every other workspace
     /// slides from where it was drawn to its new place.
     pub fn reflow<R>(&mut self, change: impl FnOnce(&mut Self) -> R) -> R {
-        // Rows scrolled sideways in the overview are indexed by position, which may change.
-        self.flatten_row_scrolls();
-        let snapshot = |s: &Self| -> HashMap<WsId, Coord> {
-            s.workspaces.iter().map(|(p, ws)| (ws.id, s.workspaces.display(p))).collect()
-        };
+        let snapshot = |s: &Self| -> HashMap<WsId, Coord> { s.workspaces.iter().map(|(c, ws)| (ws.id, c)).collect() };
         let before = snapshot(self);
         let anchor = self.current_ws();
         let out = change(self);
@@ -320,35 +310,39 @@ impl XrossState {
         self.on_pointer_motion(pos, InputTime::now());
     }
 
-    /// The rows as text for debug logs: `#` occupied, `.` empty, `[ ]` current.
-    pub fn rows_map(&self) -> String {
-        let space = &self.space;
-        let current = self.workspaces.current();
+    /// The grid as text for debug logs: `#` has windows, `.` empty, `+` border,
+    /// `[ ]` current.
+    pub fn grid_map(&self) -> String {
+        let (cells, (x0, y0, x1, y1)) = self.osd_cells();
         let mut out = String::new();
-        let mut row = usize::MAX;
-        for (p, ws) in self.workspaces.iter() {
-            if p.row != row {
-                row = p.row;
-                out.push('\n');
-            }
-            let mark = if has_windows(space, ws.id) { '#' } else { '.' };
-            if p == current {
-                out.push_str(&format!("[{mark}]"));
-            } else {
-                out.push_str(&format!(" {mark} "));
+        for y in y0..=y1 {
+            out.push('\n');
+            for x in x0..=x1 {
+                let Some(&(c, occupied, current)) = cells.iter().find(|(c, ..)| *c == (x, y)) else {
+                    out.push_str("   ");
+                    continue;
+                };
+                let mark = match (occupied, self.workspaces.get(c).is_some()) {
+                    (true, _) => '#',
+                    (false, true) => '.',
+                    (false, false) => '+',
+                };
+                out.push_str(&if current { format!("[{mark}]") } else { format!(" {mark} ") });
             }
         }
         out
     }
 
-    /// Minimap cells for the OSD, laid out like the overview, plus their bounds.
+    /// Minimap cells for the OSD, laid out like the overview (the border included),
+    /// plus their bounds.
     pub fn osd_cells(&self) -> (Vec<OsdCell>, OsdBounds) {
-        let space = &self.space;
+        let occ = self.occupied_ids();
         let current = self.workspaces.current();
         let cells: Vec<_> = self
             .workspaces
-            .iter()
-            .map(|(p, w)| (self.workspaces.display(p), has_windows(space, w.id), p == current))
+            .tiles(|ws| occ.contains(&ws.id), true)
+            .into_iter()
+            .map(|(c, w)| (c, w.is_some_and(|w| occ.contains(&w.id)), c == current))
             .collect();
         let (x0, x1) = minmax(cells.iter().map(|(c, ..)| c.0));
         let (y0, y1) = minmax(cells.iter().map(|(c, ..)| c.1));

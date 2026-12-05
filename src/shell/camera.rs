@@ -1,8 +1,9 @@
-//! The workspace camera: which part of the workspace rows is on screen.
+//! The workspace camera: which part of the workspace grid is on screen.
 //!
 //! When idle it sits on the current workspace. Switches animate it with a spring;
 //! swipes drive it directly and hand their release velocity to the spring. Empty
-//! workspaces are pruned only once the camera settles, so nothing moves mid-slide.
+//! workspaces you leave are pruned once the camera settles, so they stay drawn (and any
+//! close animation on them finishes) while they slide out.
 
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use crate::{
         swipe::{self, Axis, SwipeTracker},
     },
     input::binds::Dir,
-    layout::rows::Coord,
+    layout::grid::Coord,
     state::XrossState,
 };
 
@@ -32,7 +33,7 @@ const EMULATED_IDLE: Duration = Duration::from_millis(120);
 #[derive(Debug)]
 pub struct Gesture {
     tracker: SwipeTracker,
-    /// Display position of the current workspace when the swipe began.
+    /// Grid position of the current workspace when the swipe began.
     origin: Coord,
     /// Camera position when it began (may be mid-animation, so fractional).
     start: (f64, f64),
@@ -77,7 +78,7 @@ impl XrossState {
         self.start_time.elapsed()
     }
 
-    /// Camera position in display coordinates (see [`crate::layout::rows::Rows::display`]).
+    /// Camera position in grid coordinates.
     pub fn camera_pos(&self, now: Duration) -> (f64, f64) {
         let cur = self.current_display();
         let cam = &self.camera;
@@ -247,7 +248,7 @@ impl XrossState {
         self.camera.pending_prune = true;
     }
 
-    /// Display coordinates moved by `d` (see [`Self::reflow`]): move any running camera animation along.
+    /// Workspaces moved by `d` (see [`Self::reflow`]): move any running camera animation along.
     pub fn shift_camera(&mut self, d: (f64, f64)) {
         let now = self.now();
         let shift = |a: Option<Animation>, by: f64| {
@@ -266,7 +267,7 @@ impl XrossState {
         if self.camera.y.is_some_and(|a| a.is_done(now)) {
             self.camera.y = None;
         }
-        // Wait for the overview too: pruning mid-zoom would move workspaces under it.
+        // Wait for the overview too, so tiles don't vanish from under it mid-zoom.
         if !self.camera.is_moving() && !self.overview_active() && self.camera.pending_prune {
             self.camera.pending_prune = false;
             self.prune_workspaces();

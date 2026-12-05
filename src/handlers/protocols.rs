@@ -79,13 +79,13 @@ impl XrossState {
         if self.is_locked() {
             return;
         }
-        let elsewhere = workspace_of(window).filter(|ws| *ws != self.current_ws() && self.ws_pos(*ws).is_some());
+        let elsewhere = workspace_of(window).filter(|ws| *ws != self.current_ws()).and_then(|ws| self.ws_coord(ws));
         tracing::info!(via, workspace = ?elsewhere, "activating window");
-        if let Some(ws) = elsewhere {
+        if let Some(to) = elsewhere {
             if self.overview_open() {
-                self.close_overview(Some(ws));
+                self.close_overview(Some(to));
             } else {
-                self.enter_workspace_id(ws);
+                self.enter_workspace(to);
                 self.animate_switch();
             }
         }

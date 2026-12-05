@@ -3,29 +3,26 @@
 A stacking Wayland compositor with XWayland, written in Rust on
 [Smithay](https://github.com/Smithay/smithay).
 
-Windows float by default and snap into a 2×2 column grid. Workspaces sit in rows that
-scroll sideways, niri-style, and tidy themselves up. There's a zoomed-out overview,
-alt-tab with live thumbnails, and spring animations that follow your fingers on a touchpad.
+Windows float by default and snap into a 2×2 column grid. Workspaces sit on a grid
+where nothing moves unless you move it. There's a zoomed-out overview, alt-tab with
+live thumbnails, and spring animations that follow your fingers on a touchpad.
 
 ## Features
 
 - **Snapping:** Mod+Left/Right for halves, Mod+Up to maximize, Mod+Down to restore.
   Press Mod+Right then Mod+Up quickly for the upper-right quadrant, and so on. Snapping
   onto an occupied slot swaps the two windows.
-- **Workspace rows:** move left and right along a row, and up and down between rows.
-  Every row with windows has an empty workspace at each end, and there's an empty row
-  above the top row and below the bottom one: that's where new work starts. Each row
-  remembers the workspace you were last on (an empty end included), and moving up or
-  down lands there. From an empty workspace you can only move towards windows.
-  Workspaces that empty out are skipped and removed the next time you move, and the
-  rest close up.
-- **Overview:** shows every workspace, each row centred on the workspace it remembers,
-  and each workspace's windows spread apart so you can see them all. Click or press
-  Enter to go to one; use the arrow keys or scroll to move around (a scroll sticks to
-  horizontal or vertical and snaps onto a workspace; sideways, only the selected row
-  moves, and each row stays where you scrolled it). Drag windows between workspaces,
-  including the empty ones at row ends and in the empty rows; hold a dragged window at
-  the screen edge to scroll that way. Start typing to search with your launcher
+- **Workspace grid:** workspaces stay where they are; when one empties, it leaves a
+  gap. You can go to any workspace with windows, and to the empty ones directly next to
+  them (left, right, above or below, not diagonally), which is where new work starts.
+  A move skips over gaps too wide to have such a neighbour, so you can't get lost in
+  empty space.
+- **Overview:** shows every workspace with windows, with the empty ones around them as
+  fainter tiles, and each workspace's windows spread apart so you can see them all.
+  Click or press Enter to go to one; use the arrow keys or scroll to move around (a
+  scroll sticks to horizontal or vertical and snaps onto a workspace). Drag windows
+  between workspaces, including onto the empty tiles; hold a dragged window at the
+  screen edge to scroll that way. Start typing to search with your launcher
   (`overview.launcher`, e.g. fuzzel): it's started in the background when the overview
   opens, so it appears instantly with what you typed.
 - **Alt-tab:** a quick tap flips between the last two windows. Hold to see tiles, then
@@ -65,9 +62,10 @@ grabs Super.
 
 A few actions have no default bind, for you to add if you want them:
 
-- `workspace N`: go to the Nth workspace of the current row (`"Super+1" = "workspace 1"`).
-- `move-workspace left|right`: move the current workspace along its row.
-- `move-row up|down`: move the current row above or below its neighbour.
+- `workspace N`: go to the Nth workspace with windows in the current row
+  (`"Super+1" = "workspace 1"`).
+- `move-workspace DIR`: move the current workspace one step, swapping places with the
+  workspace there.
 
 `--binds dev|prod` or `general.binds` in the config picks the profile. Mouse
 move/resize uses the profile's modifier. Ctrl+Alt+F1..F12 (switching VTs) is always
@@ -116,9 +114,9 @@ exits. Bars and widgets can follow it to draw their own workspace indicator; set
 xross can also connect to the socket at `$XROSS_EVENTS_SOCKET` directly.
 
 - `{"event":"workspaces", ...}` has the whole layout. It's sent first, then whenever it
-  changes: rows top to bottom, each with its workspaces left to right (`id`, `windows`,
-  `current`), the workspace the row remembers (`active`), and each workspace's column
-  relative to that (`x`, which is how the overview lines rows up).
+  changes: the current workspace (`x`, `y`, `id`), and every workspace with windows,
+  plus the current one (`id`, `x`, `y`, `windows`, `current`). Coordinates are grid
+  positions (x to the right, y down) that only change when you move a workspace.
 - `{"event":"workspace-osd"}` marks when the built-in minimap would appear: after a
   switch, a refused move, or a reorder.
 

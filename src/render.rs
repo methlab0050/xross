@@ -27,12 +27,13 @@ use smithay::{
 };
 
 use crate::{
+    layout::grid::Coord,
     shaders::RoundedElement,
     shell::{
         PointerHit, has_ssd,
         snap::{OPEN_SCALE, open_progress, tick_window_animations},
         ssd::{self, DecorationElement, DecorationStyle},
-        workspace::{WsId, workspace_of},
+        workspace::workspace_of,
     },
     state::XrossState,
 };
@@ -71,6 +72,11 @@ const OSD_CURRENT: [f32; 4] = [0.36, 0.56, 0.96, 1.0];
 const TILE_BG: [f32; 4] = [0.12, 0.12, 0.15, 1.0];
 /// Workspaces with windows: their tile is this opaque.
 const ACTIVE_TILE_ALPHA: f32 = 0.5;
+/// Empty workspaces (the border around the ones with windows): fainter.
+const EMPTY_TILE_ALPHA: f32 = 0.22;
+/// The tile a dragged window would drop onto.
+const DROP_TILE: [f32; 4] = [0.36, 0.56, 0.96, 1.0];
+const DROP_TILE_ALPHA: f32 = 0.4;
 const RING: [f32; 4] = [0.36, 0.56, 0.96, 1.0];
 const RING_WIDTH: f64 = 3.0;
 const DRAG_ALPHA: f32 = 0.85;
@@ -85,10 +91,10 @@ pub struct OsdBuffers {
 /// Buffers for overview tiles, keyed so their ids stay stable.
 #[derive(Default)]
 pub struct OverviewBuffers {
-    tiles: HashMap<WsId, SolidColorBuffer>,
+    tiles: HashMap<Coord, SolidColorBuffer>,
     ring: [SolidColorBuffer; 4],
     // The same, rounded (when the shaders compiled).
-    tile_shapes: HashMap<WsId, ssd::CachedShader>,
+    tile_shapes: HashMap<Coord, ssd::CachedShader>,
     ring_shape: ssd::CachedShader,
 }
 
@@ -430,9 +436,10 @@ impl XrossState {
         }
     }
 
-    /// Overview tile backgrounds and the selection ring (front to back). Every workspace,
-    /// empty or not, gets the same half-transparent tile. Tiles and the ring round their
-    /// corners by `overview.corner_radius` (square if the shaders failed).
+    /// Overview tile backgrounds and the selection ring (front to back). Workspaces with
+    /// windows get a half-transparent tile, empty ones (the border around them) a
+    /// fainter one, and the tile under a dragged window is tinted. Tiles and the ring
+    /// round their corners by `overview.corner_radius` (square if the shaders failed).
     fn overview_backdrop(
         &self,
         views: &[crate::shell::overview::WsView],
@@ -442,10 +449,15 @@ impl XrossState {
     ) -> Vec<OutputRenderElement> {
         let now = self.start_time.elapsed();
         let radius = self.overview_tile_radius(now);
+        let drop_target = self.drop_target();
+        let style = |v: &crate::shell::overview::WsView| match () {
+            _ if drop_target == Some(v.coord) => (DROP_TILE, alpha * DROP_TILE_ALPHA),
+            _ if v.occupied => (TILE_BG, alpha * ACTIVE_TILE_ALPHA),
+            _ => (TILE_BG, alpha * EMPTY_TILE_ALPHA),
+        };
         let mut ui = self.overview_ui.borrow_mut();
         let ui = &mut *ui;
         let mut out = Vec::new();
-        let tile_alpha = alpha * ACTIVE_TILE_ALPHA;
 
         let Some(shaders) = shaders else {
             // Square fallback.
@@ -453,10 +465,11 @@ impl XrossState {
                 out.extend(outline(&mut ui.ring, grow(r, RING_WIDTH), RING_WIDTH, RING, alpha, scale));
             }
             for v in views {
-                let Some(id) = v.id else { continue };
-                let buf = ui.tiles.entry(id).or_default();
-                out.push(OutputRenderElement::Solid(solid(buf, v.rect, TILE_BG, tile_alpha, scale)));
+                let (color, a) = style(v);
+                let buf = ui.tiles.entry(v.coord).or_default();
+                out.push(OutputRenderElement::Solid(solid(buf, v.rect, color, a, scale)));
             }
+            ui.tiles.retain(|c, _| views.iter().any(|v| v.coord == *c));
             return out;
         };
 
@@ -485,11 +498,11 @@ impl XrossState {
             out.push(shape(&mut ui.ring_shape, grow(r, RING_WIDTH), radius + RING_WIDTH, RING_WIDTH, RING, alpha));
         }
         for v in views {
-            let Some(id) = v.id else { continue };
-            let cache = ui.tile_shapes.entry(id).or_default();
-            out.push(shape(cache, v.rect, radius, 0.0, TILE_BG, tile_alpha));
+            let (color, a) = style(v);
+            let cache = ui.tile_shapes.entry(v.coord).or_default();
+            out.push(shape(cache, v.rect, radius, 0.0, color, a));
         }
-        ui.tile_shapes.retain(|id, _| views.iter().any(|v| v.id == Some(*id)));
+        ui.tile_shapes.retain(|c, _| views.iter().any(|v| v.coord == *c));
         out
     }
 }
@@ -519,7 +532,7 @@ fn outline(
 }
 
 impl XrossState {
-    /// The workspace rows as a small map in the middle of the output, centred like the
+    /// The workspace grid as a small map in the middle of the output, laid out like the
     /// overview: empty workspaces dim, occupied ones grey, the current one blue.
     fn workspace_osd_elements(
         &self,

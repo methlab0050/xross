@@ -46,10 +46,9 @@ pub enum Action {
     Snap(Dir),
     /// Workspace-mod+arrow: move to the adjacent workspace, if the rules allow it.
     Workspace(Dir),
-    /// Go to the Nth workspace (1-based) of the current row.
+    /// Go to the Nth workspace (1-based) with windows in the current row.
     WorkspaceNumber(usize),
-    /// Reorder: swap the current workspace with its neighbour in the row (left/right),
-    /// or the current row with the one above or below (up/down).
+    /// Reorder: move the current workspace one step, swapping with the workspace there.
     MoveWorkspace(Dir),
     /// Workspace-mod+Ctrl/Shift+arrow: take the focused window to the adjacent workspace.
     MoveToWorkspace(Dir),
@@ -102,14 +101,7 @@ impl std::str::FromStr for Action {
                 Some(n) => Ok(Action::WorkspaceNumber(n)),
                 None => Ok(Action::Workspace(dir(1)?)),
             },
-            Some("move-workspace") => match dir(1)? {
-                d @ (Dir::Left | Dir::Right) => Ok(Action::MoveWorkspace(d)),
-                _ => Err(format!("'{s}': move-workspace goes left or right (move-row goes up or down)")),
-            },
-            Some("move-row") => match dir(1)? {
-                d @ (Dir::Up | Dir::Down) => Ok(Action::MoveWorkspace(d)),
-                _ => Err(format!("'{s}': move-row goes up or down (move-workspace goes left or right)")),
-            },
+            Some("move-workspace") => Ok(Action::MoveWorkspace(dir(1)?)),
             Some("move-to-workspace") => Ok(Action::MoveToWorkspace(dir(1)?)),
             Some("switcher-next") => Ok(Action::SwitcherNext),
             Some("switcher-prev") => Ok(Action::SwitcherPrev),
@@ -127,7 +119,7 @@ impl std::str::FromStr for Action {
             Some("overview-pan-end") => Ok(Action::OverviewPanEnd),
             _ => Err(format!(
                 "unknown action '{s}' (expected spawn CMD, spawn-terminal, quit, close, fullscreen, snap DIR, workspace DIR, \
-                 workspace N, move-workspace left|right, move-row up|down, move-to-workspace DIR, switcher-next, switcher-prev, switcher-commit, switcher-cancel, overview, overview-move DIR, overview-enter, overview-pan DX DY, overview-pan-end, screenshot PATH)"
+                 workspace N, move-workspace DIR, move-to-workspace DIR, switcher-next, switcher-prev, switcher-commit, switcher-cancel, overview, overview-move DIR, overview-enter, overview-pan DX DY, overview-pan-end, screenshot PATH)"
             )),
         }
     }
