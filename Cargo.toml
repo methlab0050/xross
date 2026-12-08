@@ -2,7 +2,7 @@
 name = "xross"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "AGPLv3"
 
 [dependencies]
 tracing = "0.1"

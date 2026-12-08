@@ -203,5 +203,5 @@ That's handy for scripting and testing.
 
 ## License
 
-MIT; see [LICENSE](LICENSE). Some files started as copies of Smithay's examples, which
-are also MIT; see [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+AGPL; see [LICENSE](LICENSE). Some files started as copies of Smithay's examples, which
+are MIT; see [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
