@@ -250,6 +250,18 @@ impl XwmHandler for XrossState {
         }
     }
 
+    fn minimize_request(&mut self, _xwm: XwmId, surface: X11Surface) {
+        if let Some(window) = self.window_for_x11(&surface) {
+            self.minimize_window(&window);
+        }
+    }
+
+    fn unminimize_request(&mut self, _xwm: XwmId, surface: X11Surface) {
+        if let Some(window) = self.window_for_x11(&surface) {
+            self.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
+        }
+    }
+
     fn maximize_request(&mut self, _xwm: XwmId, surface: X11Surface) {
         if let Some(window) = self.window_for_x11(&surface) {
             self.set_window_slot(&window, Some(crate::layout::snap::Slot::Maximized));

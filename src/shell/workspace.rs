@@ -81,10 +81,12 @@ impl XrossState {
         workspace_of(window).is_none_or(|ws| ws == self.current_ws())
     }
 
-    /// Windows on the current workspace, bottom to top.
+    /// Windows shown on the current workspace (not minimized), bottom to top.
     pub fn visible_windows(&self) -> impl DoubleEndedIterator<Item = &Window> {
         let current = self.current_ws();
-        self.space.elements().filter(move |w| workspace_of(w).is_none_or(|ws| ws == current))
+        self.space
+            .elements()
+            .filter(move |w| workspace_of(w).is_none_or(|ws| ws == current) && !super::snap::is_minimized(w))
     }
 
     /// A newly mapped window joins the current workspace.

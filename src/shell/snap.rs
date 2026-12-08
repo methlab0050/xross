@@ -30,6 +30,8 @@ struct WinState {
     /// Floating geometry to return to when un-snapped (content rect).
     restore: Cell<Option<Rectangle<i32, Logical>>>,
     fullscreen: Cell<bool>,
+    /// Hidden until focused again (see `XrossState::minimize_window`).
+    minimized: Cell<bool>,
     /// Requested before the window mapped; applied when it does.
     initial_maximized: Cell<bool>,
     /// Geometry change in progress (snap, maximize, restore...).
@@ -89,6 +91,44 @@ pub fn tick_window_animations<'a>(windows: impl Iterator<Item = &'a Window>, now
 fn win_state(window: &Window) -> &WinState {
     window.user_data().insert_if_missing(WinState::default);
     window.user_data().get::<WinState>().unwrap()
+}
+
+pub fn is_minimized(window: &Window) -> bool {
+    win_state(window).minimized.get()
+}
+
+fn set_minimized(window: &Window, on: bool) {
+    win_state(window).minimized.set(on);
+    if let Some(x11) = window.x11_surface() {
+        // WM_STATE Iconic and _NET_WM_STATE_HIDDEN, so X11 apps know.
+        let _ = x11.set_hidden(on);
+    }
+}
+
+impl XrossState {
+    /// Hide a window (its minimize button). It stays on its workspace: the overview
+    /// still shows it, and focusing it again (alt-tab, the overview, activation)
+    /// brings it back.
+    pub fn minimize_window(&mut self, window: &Window) {
+        if is_minimized(window) {
+            return;
+        }
+        tracing::debug!("minimizing window");
+        set_minimized(window, true);
+        if self.focused_window().as_ref() == Some(window) {
+            self.focus_top_window();
+        }
+        self.refresh_pointer_focus();
+    }
+
+    /// Show a minimized window again (done by focusing it).
+    pub fn unminimize_window(&mut self, window: &Window) {
+        if is_minimized(window) {
+            tracing::debug!("restoring minimized window");
+            set_minimized(window, false);
+            self.refresh_pointer_focus();
+        }
+    }
 }
 
 pub fn is_fullscreen(window: &Window) -> bool {

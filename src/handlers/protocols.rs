@@ -31,6 +31,12 @@ use crate::{focus::KeyboardFocusTarget, shell::workspace::workspace_of, state::X
 
 // --- xdg-activation ---------------------------------------------------------------
 
+impl smithay::wayland::xdg_foreign::XdgForeignHandler for XrossState {
+    fn xdg_foreign_state(&mut self) -> &mut smithay::wayland::xdg_foreign::XdgForeignState {
+        &mut self.xdg_foreign_state
+    }
+}
+
 impl XdgActivationHandler for XrossState {
     fn activation_state(&mut self) -> &mut XdgActivationState {
         &mut self.xdg_activation_state

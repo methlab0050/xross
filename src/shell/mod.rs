@@ -18,7 +18,12 @@ use smithay::{
         wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial},
-    wayland::{seat::WaylandFocus, shell::wlr_layer::Layer},
+    wayland::{
+        compositor::with_states,
+        seat::WaylandFocus,
+        shell::{wlr_layer::Layer, xdg::SurfaceCachedState},
+    },
+    xwayland::xwm::WmWindowType,
 };
 
 use crate::{focus::KeyboardFocusTarget, state::XrossState};
@@ -90,18 +95,36 @@ impl XrossState {
         Rectangle::new(geo.loc + zone.loc, zone.size)
     }
 
-    /// Map a new window centered in the usable area (accounting for its title bar),
-    /// cascading slightly so successive windows don't stack exactly.
+    /// Map a new window. Dialogs are centred on the window they belong to (or the
+    /// usable area); other windows are centred in the usable area, cascading slightly
+    /// so successive windows don't stack exactly. Title bars count as part of the window.
     pub fn place_new_window(&mut self, window: Window) {
         let area = self.usable_area();
         let size = window.geometry().size;
         let title = if has_ssd(&window) { ssd::TITLE_HEIGHT } else { 0 };
+        let parent = self.parent_window(&window);
 
-        let cascade = 32 * (self.visible_windows().count() as i32 % 6);
-        let x = area.loc.x + ((area.size.w - size.w) / 2).max(0) + cascade;
-        let y = area.loc.y + title + ((area.size.h - size.h - title) / 2).max(0) + cascade;
-        let loc = Point::from((x, y));
-        tracing::debug!(?loc, ?size, x11 = window.x11_surface().is_some(), "placing new window");
+        // The rect (title bar included) to centre the window's frame in, and the cascade.
+        let (within, cascade) = match parent.as_ref().and_then(|p| self.frame_rect(p)) {
+            Some(parent_rect) => (parent_rect, 0),
+            None if self.is_dialog(&window) => (area, 0),
+            None => (area, 32 * (self.visible_windows().count() as i32 % 6)),
+        };
+        let frame = (size.w, size.h + title);
+        let centre = |start: i32, len: i32, inner: i32| start + (len - inner) / 2;
+        let mut x = centre(within.loc.x, within.size.w, frame.0) + cascade;
+        let mut y = centre(within.loc.y, within.size.h, frame.1) + cascade;
+        // Keep it on screen (the top-left corner wins if it's bigger than the area).
+        x = x.min(area.loc.x + area.size.w - frame.0).max(area.loc.x);
+        y = y.min(area.loc.y + area.size.h - frame.1).max(area.loc.y);
+        let loc = Point::from((x, y + title));
+        tracing::debug!(
+            ?loc,
+            ?size,
+            x11 = window.x11_surface().is_some(),
+            dialog = parent.is_some(),
+            "placing new window"
+        );
 
         if let Some(x11) = window.x11_surface() {
             let _ = x11.configure(Some(Rectangle::new(loc, size)));
@@ -113,6 +136,39 @@ impl XrossState {
         self.apply_initial_state(&window);
     }
 
+    /// The window a dialog belongs to: its xdg parent (set directly or through
+    /// xdg-foreign, as portal file choosers do), or the X11 window it's transient for.
+    fn parent_window(&self, window: &Window) -> Option<Window> {
+        match window.underlying_surface() {
+            WindowSurface::Wayland(t) => self.window_for_surface(&t.parent()?),
+            WindowSurface::X11(x) => {
+                let id = x.is_transient_for()?;
+                self.space.elements().find(|w| w.x11_surface().is_some_and(|s| s.window_id() == id)).cloned()
+            }
+        }
+    }
+
+    /// Whether a window without a parent still looks like a dialog: an X11 dialog,
+    /// or a Wayland window that can't be resized.
+    fn is_dialog(&self, window: &Window) -> bool {
+        match window.underlying_surface() {
+            WindowSurface::Wayland(t) => with_states(t.wl_surface(), |states| {
+                let mut cached = states.cached_state.get::<SurfaceCachedState>();
+                let s = cached.current();
+                s.min_size.w > 0 && s.min_size == s.max_size
+            }),
+            WindowSurface::X11(x) => x.window_type() == Some(WmWindowType::Dialog),
+        }
+    }
+
+    /// A mapped window's rect, title bar included.
+    fn frame_rect(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        let loc = self.space.element_location(window)?;
+        let size = window.geometry().size;
+        let title = if has_ssd(window) { ssd::TITLE_HEIGHT } else { 0 };
+        Some(Rectangle::new((loc.x, loc.y - title).into(), (size.w, size.h + title).into()))
+    }
+
     /// Raise + activate a window and give it keyboard focus. `None` clears focus.
     pub fn focus_window(&mut self, window: Option<&Window>, serial: Serial) {
         // The lock surface keeps the keyboard until unlock.
@@ -122,6 +178,7 @@ impl XrossState {
         let keyboard = self.seat.get_keyboard().unwrap();
         match window {
             Some(window) => {
+                self.unminimize_window(window);
                 self.space.raise_element(window, true);
                 if let (Some(x11), Some(xwm)) = (window.x11_surface(), self.xwm.as_mut()) {
                     let _ = xwm.raise_window(x11);

@@ -31,7 +31,7 @@ use crate::{
     shaders::RoundedElement,
     shell::{
         PointerHit, has_ssd,
-        snap::{OPEN_SCALE, open_progress, tick_window_animations},
+        snap::{OPEN_SCALE, is_minimized, open_progress, tick_window_animations},
         ssd::{self, DecorationElement, DecorationStyle},
         workspace::workspace_of,
     },
@@ -330,6 +330,11 @@ impl XrossState {
             if self.is_dragged(window) {
                 continue;
             }
+            // Minimized windows only show in the overview, fading in as it opens.
+            let minimized = is_minimized(window);
+            if minimized && !in_overview {
+                continue;
+            }
             // Windows on workspaces out of view are skipped; untagged ones (X11 menus)
             // stick to the screen, but not in the overview.
             let (tile, s) = match workspace_of(window) {
@@ -346,9 +351,9 @@ impl XrossState {
             // In the overview, windows splay apart (shrinking, so title bars scale by `k`).
             let (mut rect, k) = if in_overview { self.overview_window_rect(window, real, now) } else { (real, 1.0) };
             let s_win = s * k;
-            let mut alpha = 1.0f32;
+            let mut alpha = if minimized { p.clamp(0.0, 1.0) as f32 } else { 1.0 };
             if let Some(op) = open_progress(window, now) {
-                alpha = op.clamp(0.0, 1.0) as f32;
+                alpha *= op.clamp(0.0, 1.0) as f32;
                 let k = OPEN_SCALE + (1.0 - OPEN_SCALE) * op;
                 let center = rect.loc + rect.size.to_point().downscale(2.0);
                 rect.size = rect.size.upscale(k);
@@ -602,11 +607,13 @@ impl XrossState {
             }
         }
 
-        // Frames for every window on screen, including neighbours sliding in.
+        // Frames for every window on screen, including neighbours sliding in (minimized
+        // ones only while the overview shows them).
         let throttle = Some(std::time::Duration::ZERO);
         let in_view: Vec<_> = self.workspace_views(now).into_iter().filter_map(|v| v.id).collect();
         for window in self.space.elements() {
-            if workspace_of(window).is_none_or(|ws| in_view.contains(&ws)) {
+            let shown = !is_minimized(window) || self.overview_active();
+            if shown && workspace_of(window).is_none_or(|ws| in_view.contains(&ws)) {
                 window.send_frame(output, now, throttle, |_, _| Some(output.clone()));
             }
         }

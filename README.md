@@ -27,14 +27,16 @@ live thumbnails, and spring animations that follow your fingers on a touchpad.
   opens, so it appears instantly with what you typed.
 - **Alt-tab:** a quick tap flips between the last two windows. Hold to see tiles, then
   pick with Tab/Shift+Tab, the arrow keys or the mouse; release the modifier to switch.
+  Minimized windows are hidden but stay in alt-tab and the overview; picking one there
+  brings it back.
 - **Touchpad gestures:** 3-finger swipe switches workspaces, 4-finger swipe up/down
   opens and closes the overview, and 2 or 3 fingers pan around the overview. Pinches
   (zooming in browsers, image viewers, maps) and other gestures go to the app.
 - **Looks:** server-side title bars (only for apps that want them), rounded corners,
   soft shadows, and open/close animations.
 - **Daily-driver protocols:** layer-shell (bars, launchers, wallpapers), session lock
-  (swaylock), idle inhibit, xdg-activation, screencopy (grim, wf-recorder), fractional
-  scaling, cursor shape, presentation time, and dmabuf.
+  (swaylock), idle inhibit, xdg-activation, xdg-foreign (portal dialogs), screencopy
+  (grim, wf-recorder), fractional scaling, cursor shape, presentation time, and dmabuf.
 - **XWayland**, with an option to show X11 apps at native resolution so they stay sharp
   under fractional scaling.
 - **Multiple monitors:** for now, extra monitors mirror the main one (the built-in

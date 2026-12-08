@@ -99,7 +99,7 @@ impl XrossState {
         let workspace = workspace_of(window);
         // Menus and tooltips (X11 override-redirect) just vanish.
         let transient = window.x11_surface().is_some_and(|x| x.is_override_redirect());
-        if transient || !self.is_visible(window) || self.is_locked() {
+        if transient || !self.is_visible(window) || super::snap::is_minimized(window) || self.is_locked() {
             return;
         }
         let scale = self.space.outputs().next().map_or(1.0, |o| o.current_scale().fractional_scale());

@@ -75,6 +75,8 @@ pub struct XrossState {
     pub ext_data_control_state: ExtDataControlState,
     pub xwayland_shell_state: XWaylandShellState,
     pub xdg_activation_state: smithay::wayland::xdg_activation::XdgActivationState,
+    /// Lets a window in one app (a portal file chooser) be the dialog of another's.
+    pub xdg_foreign_state: smithay::wayland::xdg_foreign::XdgForeignState,
     pub cursor_shape_state: smithay::wayland::cursor_shape::CursorShapeManagerState,
     pub fractional_scale_state: smithay::wayland::fractional_scale::FractionalScaleManagerState,
     pub viewporter_state: smithay::wayland::viewporter::ViewporterState,
@@ -246,6 +248,7 @@ impl XrossState {
             ext_data_control_state,
             xwayland_shell_state,
             xdg_activation_state: XdgActivationState::new::<Self>(&dh),
+            xdg_foreign_state: smithay::wayland::xdg_foreign::XdgForeignState::new::<Self>(&dh),
             cursor_shape_state: CursorShapeManagerState::new::<Self>(&dh),
             fractional_scale_state: FractionalScaleManagerState::new::<Self>(&dh),
             viewporter_state: ViewporterState::new::<Self>(&dh),
